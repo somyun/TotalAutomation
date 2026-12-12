@@ -41,8 +41,8 @@ class SessionManager {
             user["pw2"] := SecretStore.Get("pw2")
         if this._IsBlockedCredential(user) {
             LogDebug("인증 실패 이력이 있는 동일 비밀번호라 포털 로그인을 시도하지 않음. ID: " user["id"])
-            this.Fail("AUTH_BLOCKED: 저장된 통합 비밀번호가 포털과 일치하지 않아 로그인을 중단했습니다. "
-                . "계정 잠금을 막기 위해 같은 비밀번호로는 다시 시도하지 않습니다.")
+            ; 계정 잠금을 막기 위해 같은 비밀번호로는 다시 시도하지 않는다.
+            this.Fail("AUTH_BLOCKED: 저장된 1차 비밀번호가 맞지 않습니다.")
             return false
         }
 

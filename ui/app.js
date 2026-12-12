@@ -21,7 +21,8 @@ const shellState = Vue.reactive({
     },
     session: { visible: false, state: 'ready', text: '준비완료' },
     initOverlay: { visible: false, fading: false, message: '초기 구성 중...' },
-    missingPassword: { visible: false, types: [], hideNextTime: false }
+    // 1차 비밀번호 입력 모달(AHK의 promptPassword 요청)
+    passwordPrompt: { visible: false, requestId: 0, title: '', label: '', error: '', value: '' }
 });
 
 const authState = Vue.reactive({
@@ -271,9 +272,9 @@ function initERPControlsApps() {
 
 function initCommonOverlayApps() {
     Vue.createApp({
-        data() { return { warning: shellState.missingPassword }; },
-        methods: { close: closeMissingPwModal, openSettings: goSetMissingPw }
-    }).mount('#missing-pw-modal');
+        data() { return { prompt: shellState.passwordPrompt }; },
+        methods: { submit: submitPasswordPrompt, cancel: cancelPasswordPrompt }
+    }).mount('#password-prompt-modal');
 
     Vue.createApp({ data() { return { session: shellState.session }; } })
         .mount('#session-status-overlay');
@@ -346,10 +347,12 @@ function handleAhkMessage(msg) {
             handleNewUserLookup(msg);
             break;
         case 'newUserConfirmFail':
-            Object.assign(authState.register, { message: msg.message || '', isError: true });
+            // 등록을 누르면 바로 메인 화면으로 넘기므로, 실패하면 사용자 선택 화면으로 돌아가 안내한다.
+            switchView('login');
+            showNativeMsgBox(msg.message || '사용자를 등록하지 못했습니다.', '새 사용자 등록');
             break;
-        case 'passwordUpdateResult':
-            handlePasswordUpdateResult(msg);
+        case 'promptPassword':
+            showPasswordPrompt(msg);
             break;
         case 'confirmMsgboxResult':
             if (pendingNativeConfirmations.has(msg.requestId)) {
@@ -886,35 +889,27 @@ function handleLoginSuccess(profile) {
 
     switchMainTab('view-work-log');
 
-    // Missing PW Check
-    if (!profile.hideMissingPwWarning) {
-        let missingTypes = [];
-        if (!profile.hasWebPW) missingTypes.push('통합pw');
-        if (!profile.hasSapPW) missingTypes.push('SAPpw');
-
-        if (missingTypes.length > 0) {
-            showMissingPwModal(missingTypes);
-        }
-    }
 }
 
-function showMissingPwModal(missingTypes) {
-    shellState.missingPassword.types = Array.isArray(missingTypes) ? [...missingTypes] : [];
-    shellState.missingPassword.hideNextTime = false;
-    shellState.missingPassword.visible = true;
+function showPasswordPrompt(msg) {
+    Object.assign(shellState.passwordPrompt, {
+        visible: true, requestId: msg.requestId, value: '',
+        title: msg.title || '비밀번호 입력', label: msg.label || '비밀번호를 입력하세요', error: msg.error || ''
+    });
+    Vue.nextTick(() => document.getElementById('password-prompt-input')?.focus());
 }
 
-function closeMissingPwModal() {
-    shellState.missingPassword.visible = false;
-    if (shellState.missingPassword.hideNextTime && selectedUserId && appConfig.users && appConfig.users[selectedUserId]) {
-        appConfig.users[selectedUserId].profile.hideMissingPwWarning = true;
-        sendMessageToAHK({ command: 'saveConfig', data: appConfig });
-    }
+function submitPasswordPrompt() {
+    const prompt = shellState.passwordPrompt;
+    if (!prompt.value) return;
+    sendMessageToAHK({ command: 'passwordPromptResult', requestId: prompt.requestId, value: prompt.value });
+    Object.assign(prompt, { visible: false, value: '', error: '' });
 }
 
-function goSetMissingPw() {
-    closeMissingPwModal();
-    openSettings();
+function cancelPasswordPrompt() {
+    const prompt = shellState.passwordPrompt;
+    sendMessageToAHK({ command: 'passwordPromptResult', requestId: prompt.requestId, cancelled: true });
+    Object.assign(prompt, { visible: false, value: '', error: '' });
 }
 
 function deleteUser() {
@@ -945,6 +940,7 @@ function submitNewUser() {
 }
 
 function handleNewUserFail(msg) {
+    if (document.getElementById('login-container').style.display === 'none') switchView('add');
     const reg = authState.register;
     Object.assign(reg, { busy: false, step: 'form', message: msg.message || '확인에 실패했습니다.', isError: true, errorField: msg.field || '' });
     const field = msg.field;
@@ -988,7 +984,11 @@ function confirmNewUser() {
         },
         defaults: buildNewUserDefaults()
     });
+    // 등록 화면을 남겨 두지 않고 바로 메인 화면으로 넘긴다(로그인 처리는 AHK가 이어서 한다).
+    const registeredName = profile.name.trim();
     resetAddUserForm();
+    switchView('app');
+    shellState.title = `통합자동화 - ${registeredName}`;
 }
 
 function cancelNewUser() {
@@ -1256,12 +1256,7 @@ const settingsState = Vue.reactive({
     loadedUserId: null,
     profile: {
         name: '', id: '', arbpl: '', department: '', codeval: '', team: '',
-        hasWebPW: false, hasSapPW: false, erpFormat: 'summary'
-    },
-    // 비밀번호 변경 입력란(저장값은 화면에 내려오지 않는다)
-    passwordChange: {
-        webPW: { value: '', busy: false, message: '', ok: false },
-        sapPW: { value: '', busy: false, message: '', ok: false }
+        erpFormat: 'summary'
     },
     workers: [],
     locations: [],
@@ -1344,7 +1339,6 @@ function initSettingsApp() {
             close: closeSettings,
             selectTab: switchSettingsTab,
             changed: autoSaveSettings,
-            changePassword: requestPasswordUpdate,
             importCloud: importUserSettings,
             exportCloud: exportUserSettings,
             importWorkers: importWorkersFromHeadless,
@@ -1454,8 +1448,6 @@ function loadSettingsToUI() {
         department: String(profile.department || ''),
         codeval: String(profile.codeval || ''),
         team: SETTINGS_TEAMS.includes(profile.team) ? profile.team : '일근',
-        hasWebPW: !!profile.hasWebPW,
-        hasSapPW: !!profile.hasSapPW,
         erpFormat: profile.erpFormat === 'list' ? 'list' : 'summary'
     });
     settingsState.workers = (appConfig.appSettings?.colleagues || []).map(normalizeWorker);
@@ -1473,31 +1465,6 @@ function loadSettingsToUI() {
 }
 
 
-// 설정: 통합/SAP 비밀번호 변경. AHK가 포털·SAP 로그인으로 확인한 뒤에만 저장한다.
-function requestPasswordUpdate(field) {
-    const state = settingsState.passwordChange[field];
-    if (!state || state.busy) return;
-    if (!state.value) {
-        Object.assign(state, { message: '새 비밀번호를 입력해주세요.', ok: false });
-        return;
-    }
-    Object.assign(state, { busy: true, ok: false, message: field === 'webPW' ? '통합포털에서 확인하는 중...' : 'SAP에서 확인하는 중...' });
-    sendMessageToAHK({ command: 'updatePassword', field, value: state.value });
-}
-
-function handlePasswordUpdateResult(msg) {
-    const state = settingsState.passwordChange[msg.field];
-    if (!state) {
-        if (msg.message) showNativeMsgBox(msg.message, '비밀번호 변경');
-        return;
-    }
-    Object.assign(state, { busy: false, ok: !!msg.ok, message: msg.message || '' });
-    if (msg.ok) {
-        state.value = '';
-        if (msg.field === 'webPW') settingsState.profile.hasWebPW = true;
-        if (msg.field === 'sapPW') settingsState.profile.hasSapPW = true;
-    }
-}
 function saveSettings() {
     try {
         const uid = selectedUserId;

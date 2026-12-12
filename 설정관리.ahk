@@ -274,7 +274,7 @@ class ConfigManager {
     }
 
     ; UI가 보낸 설정으로 교체할 때 비밀번호는 UI 값이 아니라 기존 값을 유지한다.
-    ; 비밀번호 변경은 검증을 거치는 별도 명령(updatePassword)으로만 한다.
+    ; 비밀번호는 로그인·SAP 확인 단계에서 맞는 값이 확인될 때만 SetUserSecret으로 바뀐다.
     static ReplaceFromUi(newConfig) {
         if !(newConfig is Map)
             return

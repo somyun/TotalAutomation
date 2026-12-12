@@ -31,6 +31,8 @@ class LoginFlow {
             return "change"
         if InStr(message, "PORTAL_LOCKED:") = 1
             return "locked"
+        if InStr(message, "AUTH_BLOCKED:") = 1 ; 이미 거부된 저장 비밀번호
+            return "first"
         if InStr(message, "PW2_REQUIRED:") = 1
             return "pw2missing"
         if InStr(message, "포털 2차 비밀번호")
@@ -46,20 +48,44 @@ class LoginFlow {
         return RegExReplace(message, "^(PASSWORD_CHANGE_REQUIRED|PORTAL_LOCKED|AUTH_BLOCKED|PW2_REQUIRED):\s*")
     }
 
-    ; 새 통합 비밀번호를 받는다. 취소하면 "".
-    static PromptWebPassword(reason) {
-        result := InputBox(reason
-            . "`n`n통합포털에서 비밀번호를 바꿨다면 새 통합(1차) 비밀번호를 입력하세요."
-            . "`n(포털 비밀번호를 5회 틀리면 로그인이 잠깁니다)",
-            "통합 비밀번호 확인", "Password w380 h200")
-        return result.Result = "OK" ? result.Value : ""
+    ; 1차 비밀번호를 앱 모달 창으로 입력받는다. 취소하면 "".
+    ; errorMessage는 비밀번호가 틀렸을 때만 넘기며, 그때만 5회 실패 잠금 안내를 함께 보여 준다.
+    ; 웹 메시지 처리 중이 아닌 타이머 스레드에서만 호출한다(응답 메시지를 기다리며 Sleep).
+    static PromptId := 0
+    static PromptResult := 0
+    static PromptWebPassword(errorMessage := "") {
+        global MainGui
+        try {
+            MainGui.Show()
+            WinActivate("ahk_id " MainGui.Hwnd)
+        }
+        this.PromptId += 1
+        requestId := this.PromptId
+        this.PromptResult := 0
+        error := errorMessage = "" ? "" : errorMessage "`n5회 틀리면 통합포털 로그인이 잠깁니다."
+        this.Post(Map("type", "promptPassword", "requestId", requestId,
+            "title", "통합포털 로그인", "label", "1차 비밀번호를 입력하세요", "error", error))
+        while !(IsObject(this.PromptResult) && this.PromptResult.Id = requestId)
+            Sleep(50)
+        result := this.PromptResult
+        this.PromptResult := 0
+        return result.Value
+    }
+
+    ; UI 모달의 응답(passwordPromptResult)
+    static HandlePasswordPromptResult(msg) {
+        requestId := msg.Has("requestId") ? Integer(msg["requestId"]) : 0
+        cancelled := msg.Has("cancelled") && msg["cancelled"]
+        value := !cancelled && msg.Has("value") ? String(msg["value"]) : ""
+        this.PromptResult := {Id: requestId, Value: value}
     }
 
     ; 통합 비밀번호를 포털에서 확인한다. 1차 비밀번호가 틀리면 새 비밀번호를 받아 다시 확인한다.
     ; 확인된 통합 비밀번호를 반환하고, 그 외 실패는 예외로 던진다.
-    static VerifyWithRecovery(uid, webPW, pw2) {
+    ; webPW가 비어 있으면 먼저 입력받는다(initialError가 있으면 틀린 경우로 안내).
+    static VerifyWithRecovery(uid, webPW, pw2, initialError := "") {
         if (webPW = "") {
-            webPW := this.PromptWebPassword("저장된 통합 비밀번호가 없습니다.")
+            webPW := this.PromptWebPassword(initialError)
             if (webPW = "")
                 throw Error("통합 비밀번호를 입력하지 않았습니다.")
         }
@@ -146,26 +172,34 @@ class LoginFlow {
 
         LoadConfigData()
 
-        if sessionReady && SessionManager.IsReady(uid) {
-            session := SessionManager.Session
-            try AutoImportWorkersOnLogin(session)
-            try RequestGuntaeData()
-            try RunPendingAutoImportWorkers(session)
-            try SetTimer(AutoRefreshERPOrder, 3600000)
-        } else {
-            try SessionManager.AcquireAsync(this.SessionUser(profile), AutoImportWorkersOnLogin)
-            catch as e
-                LogDebug("백그라운드 세션 시작 오류: " e.Message)
-        }
-
+        ; 화면은 먼저 메인으로 넘기고, 세션 준비 후 작업(근태·작업자 조회 등)은 그 뒤에 실행한다.
         this.Post(Map("type", "loginSuccess", "profile", ConfigManager.UiProfile(profile)))
 
         userTeam := profile.Has("team") ? profile["team"] : ""
         shiftContext := WorkLogManager.GetCurrentContext(userTeam)
         this.Post(Map("type", "updateShiftStatus", "data", shiftContext))
 
+        if sessionReady && SessionManager.IsReady(uid) {
+            SetTimer(ObjBindMethod(this, "_RunReadyHooks", uid), -50)
+        } else {
+            try SessionManager.AcquireAsync(this.SessionUser(profile), AutoImportWorkersOnLogin)
+            catch as e
+                LogDebug("백그라운드 세션 시작 오류: " e.Message)
+        }
+
         UpdateSapFile(uid)
         StartAutoExitTimer(profile)
+    }
+
+    ; 새 사용자 등록처럼 세션이 이미 준비된 상태로 로그인할 때 세션 준비 후 작업을 실행한다.
+    static _RunReadyHooks(uid) {
+        if !SessionManager.IsReady(uid)
+            return
+        session := SessionManager.Session
+        try AutoImportWorkersOnLogin(session)
+        try RequestGuntaeData()
+        try RunPendingAutoImportWorkers(session)
+        try SetTimer(AutoRefreshERPOrder, 3600000)
     }
 
     ; 세션 재획득 중 포털이 저장된 1차 비밀번호를 거부하면 새 비밀번호를 받아 저장하고 다시 시도한다.
@@ -188,7 +222,7 @@ class LoginFlow {
                 RestoreWindow()
                 return
             }
-            webPW := this.VerifyWithRecovery(uid, "", this.SecondPassword()) ; 저장값이 거부되었으므로 새 값을 받는다
+            webPW := this.VerifyWithRecovery(uid, "", this.SecondPassword(), kind = "first" ? this.DisplayMessage(message) : "") ; 저장값이 거부되었으므로 새 값을 받는다
             ConfigManager.SetUserSecret(uid, "webPW", webPW)
             webPW := ""
             SessionManager.AuthFailure := 0
@@ -450,62 +484,6 @@ class LoginFlow {
     }
 
     ; ---------------------------------------------------------------------------
-    ; 설정에서 비밀번호 변경: 확인을 통과해야 저장한다.
-    ; ---------------------------------------------------------------------------
-    static HandleUpdatePassword(msg) {
-        field := msg.Has("field") ? String(msg["field"]) : ""
-        value := msg.Has("value") ? String(msg["value"]) : ""
-        uid := ConfigManager.GetCurrentUserID()
-        if (uid = "" || value = "" || (field != "webPW" && field != "sapPW")) {
-            this._PasswordResult(field, false, "변경할 비밀번호를 입력해주세요.")
-            return
-        }
-        if this.Busy
-            return
-        this.Busy := true
-        SetTimer(ObjBindMethod(this, "_UpdatePassword", uid, field, value), -10)
-    }
-
-    static _UpdatePassword(uid, field, value) {
-        try {
-            if (field = "webPW") {
-                pw2 := this.SecondPassword()
-                if (pw2 = "")
-                    return this._PasswordResult(field, false, "다시 로그인한 뒤 변경해 주세요.")
-                try SessionAuthenticator.VerifyPortalCredentials(Map("사번", uid, "1차비번", value, "2차비번", pw2))
-                catch as err
-                    return this._PasswordResult(field, false, this.DisplayMessage(err.Message))
-                ConfigManager.SetUserSecret(uid, "webPW", value)
-                SessionManager.AuthFailure := 0
-                if !SessionManager.IsReady(uid)
-                    SessionManager.Reacquire()
-                return this._PasswordResult(field, true, "통합 비밀번호를 확인하고 저장했습니다.")
-            }
-            status := "error"
-            try status := SapRfcService.VerifyPassword(uid, value)
-            catch as err
-                LogDebug("SAP 비밀번호 확인 불가: " err.Message)
-            if (status = "ok" || status = "error") {
-                ConfigManager.SetUserSecret(uid, "sapPW", value)
-                return this._PasswordResult(field, true, status = "ok"
-                    ? "SAP 비밀번호를 확인하고 저장했습니다."
-                    : "SAP에 연결하지 못해 확인 없이 저장했습니다. 처음 SAP 작업 때 다시 확인합니다.")
-            }
-            return this._PasswordResult(field, false, this.SapStatusMessage(status))
-        } finally {
-            value := ""
-            this.Busy := false
-        }
-    }
-
-    static _PasswordResult(field, ok, message) {
-        this.Post(Map("type", "passwordUpdateResult", "field", field, "ok", ok ? JSON.true : JSON.false, "message", message))
-        if ok
-            this.Post(Map("type", "loadConfig", "data", ConfigManager.ForUi()))
-        return ok
-    }
-
-    ; ---------------------------------------------------------------------------
     ; SAP 작업 전 비밀번호 확인: 틀렸거나 바뀌었으면 새 비밀번호를 받아 확인 후 저장한다.
     ; 확인된(또는 확인할 수 없어 기존) 비밀번호를 반환하고, 사용자가 취소하면 ""를 반환한다.
     ; ---------------------------------------------------------------------------
@@ -530,9 +508,10 @@ class LoginFlow {
                 return ""
             }
             LogDebug("SAP 비밀번호 확인 실패: " status)
-            reason := status = "missing" ? "SAP 비밀번호가 등록되어 있지 않습니다." : this.SapStatusMessage(status)
-            input := InputBox(reason "`n`n새 SAP 비밀번호를 입력하세요.`n(SAP 비밀번호를 여러 번 틀리면 계정이 잠깁니다)",
-                "SAP 비밀번호 확인", "Password w380 h190")
+            ; 비밀번호가 없을 때는 입력 안내만, 틀렸거나 변경이 필요할 때만 이유와 잠금 안내를 붙인다.
+            prompt := status = "missing" ? "SAP 비밀번호를 입력하세요"
+                : this.SapStatusMessage(status) "`n여러 번 틀리면 SAP 계정이 잠깁니다.`n`nSAP 비밀번호를 입력하세요"
+            input := InputBox(prompt, "SAP 로그인", "Password w360 h" (status = "missing" ? 130 : 190))
             if (input.Result != "OK" || input.Value = "")
                 return ""
             sapPW := input.Value

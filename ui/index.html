@@ -77,12 +77,11 @@
         <div id="add-user-view" v-show="auth.view === 'add'">
             <h3>새 사용자 등록</h3>
             <template v-if="auth.register.step === 'form'">
-                <p class="register-hint">입력한 정보로 통합포털·SAP 로그인을 확인한 뒤, 이름·분소·근무조를 포털에서 불러옵니다.<br>SAP PW를 비워 두면 처음 SAP 작업 때 입력받습니다.</p>
                 <div class="form-row">
                     <div class="form-group"><label>사번 *</label><input type="text" id="new-id" maxlength="6"
                         :class="{ 'inputs-error': auth.register.errorField === 'id' }" :disabled="auth.register.busy"
                         :value="auth.form.id" @input="numericFormInput('id', $event)"></div>
-                    <div class="form-group"><label>통합 PW *</label><input type="password" id="new-webpw"
+                    <div class="form-group"><label>통합 1차PW *</label><input type="password" id="new-webpw"
                         :class="{ 'inputs-error': auth.register.errorField === 'webPW' }" :disabled="auth.register.busy"
                         v-model="auth.form.webPW"></div>
                 </div>
@@ -102,7 +101,7 @@
                 </div>
             </template>
             <template v-else>
-                <p class="register-hint">포털에서 불러온 정보입니다. 맞는지 확인하고 등록하세요.</p>
+                <p class="register-hint">사용자 정보를 확인 후 등록버튼을 눌러주세요</p>
                 <p class="register-status" v-if="auth.register.notice">{{ auth.register.notice }}</p>
                 <p class="register-status register-error" v-if="auth.register.sapWarning">{{ auth.register.sapWarning }}</p>
                 <div class="form-row">
@@ -998,26 +997,6 @@
                             <option v-for="team in teams" :key="team" :value="team">{{ team }}</option>
                         </select>
                     </div>
-                    <hr>
-                    <h3>비밀번호 관리</h3>
-                    <p class="register-hint">저장된 비밀번호는 표시하지 않습니다. 포털·SAP에서 비밀번호를 바꿨다면 새 비밀번호를 입력하고 [변경]을 누르세요. 로그인을 확인한 뒤에만 저장합니다.
-                        2차 비밀번호는 저장하지 않고 로그인할 때마다 입력받습니다.</p>
-                    <div class="std-form-row"><label class="std-label fixed-70">통합 PW</label>
-                        <input type="password" id="user-webpw" class="std-input" v-model="settings.passwordChange.webPW.value"
-                            :placeholder="settings.profile.hasWebPW ? '저장됨 · 새 비밀번호 입력' : '등록 안 됨'"
-                            :disabled="settings.passwordChange.webPW.busy" @keydown.enter="changePassword('webPW')">
-                        <button class="secondary-btn" :disabled="settings.passwordChange.webPW.busy" @click="changePassword('webPW')">변경</button>
-                    </div>
-                    <p class="register-status" v-if="settings.passwordChange.webPW.message"
-                        :class="{ 'register-error': !settings.passwordChange.webPW.ok && !settings.passwordChange.webPW.busy }">{{ settings.passwordChange.webPW.message }}</p>
-                    <div class="std-form-row"><label class="std-label fixed-70">SAP PW</label>
-                        <input type="password" id="user-sappw" class="std-input" v-model="settings.passwordChange.sapPW.value"
-                            :placeholder="settings.profile.hasSapPW ? '저장됨 · 새 비밀번호 입력' : '등록 안 됨'"
-                            :disabled="settings.passwordChange.sapPW.busy" @keydown.enter="changePassword('sapPW')">
-                        <button class="secondary-btn" :disabled="settings.passwordChange.sapPW.busy" @click="changePassword('sapPW')">변경</button>
-                    </div>
-                    <p class="register-status" v-if="settings.passwordChange.sapPW.message"
-                        :class="{ 'register-error': !settings.passwordChange.sapPW.ok && !settings.passwordChange.sapPW.busy }">{{ settings.passwordChange.sapPW.message }}</p>
                 </div>
 
                 <div id="tab-worker" class="settings-tab-pane"
@@ -1311,38 +1290,22 @@
     </div>
 
     <!-- Missing Password Warning Modal -->
-    <div id="missing-pw-modal" v-cloak>
-      <div class="modal-overlay" v-show="warning.visible" style="z-index: 9999;">
-        <div class="modal-content" style="max-width: 500px;">
+    <div id="password-prompt-modal" v-cloak>
+      <div class="modal-overlay" v-show="prompt.visible" style="z-index: 10000;">
+        <div class="modal-content" style="max-width: 400px;">
             <div class="modal-header">
-                <h3>비밀번호 미지정 안내</h3>
-                <button class="close-btn-icon" @click="close">&times;</button>
+                <h3>{{ prompt.title }}</h3>
+                <button class="close-btn-icon" @click="cancel">&times;</button>
             </div>
             <div class="modal-body" style="padding-bottom: 10px;">
-                <div id="missing-pw-desc" style="font-size:14px; color:#333; line-height:1.5; margin-bottom:15px;">
-                    <b>{{ warning.types.join(', ') }}</b>가 지정되어 있지 않습니다.<br><br>
-                    다음 기능 사용이 제한됩니다:<br>
-                    <template v-if="warning.types.includes('통합pw')">
-                        - 자동로그인 단축키 사용불가<br>
-                        - 업무일지 및 선로출입관리 동작 시 수동로그인 필요<br>
-                    </template>
-                    <template v-if="warning.types.includes('SAPpw')">
-                        - ERP점검기능 사용 불가<br>
-                    </template>
-                </div>
-                <div style="font-size:14px; color:#333; margin-bottom:15px; font-weight: bold;">
-                    해당 비밀번호를 지정하시겠습니까?
-                </div>
-                <div class="modal-option-row" style="margin-top:0;">
-                    <label class="checkbox-label" style="display:flex; align-items:center; gap:8px;">
-                        <input type="checkbox" id="chk-hide-missing-pw" v-model="warning.hideNextTime">
-                        <span style="font-size:13px; color:#666;">다시 묻지 않음</span>
-                    </label>
-                </div>
+                <div style="font-size:14px; color:#333; margin-bottom:12px; font-weight:bold;">{{ prompt.label }}</div>
+                <input type="password" id="password-prompt-input" class="full-width-input" v-model="prompt.value"
+                    @keydown.enter="submit" @keydown.esc="cancel">
+                <p class="register-status register-error" v-if="prompt.error">{{ prompt.error }}</p>
             </div>
             <div class="modal-footer" style="display: flex; gap: 10px;">
-                <button class="primary-btn" style="flex: 1;" @click="openSettings">예</button>
-                <button class="secondary-btn" style="flex: 1;" @click="close">아니오</button>
+                <button class="primary-btn" style="flex: 1;" @click="submit">확인</button>
+                <button class="secondary-btn" style="flex: 1;" @click="cancel">취소</button>
             </div>
         </div>
       </div>

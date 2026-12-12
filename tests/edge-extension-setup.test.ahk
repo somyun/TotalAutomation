@@ -11,6 +11,8 @@
 
 global DOCS_EXTENSION_DIR := A_Args[1]
 DescribeError(err) => err.Message
+IsExtensionInstalledWithoutOpeningEdge(*) => true
+global MainGui := ""
 RunExtensionInstaller(*) {
 }
 LogDebug(*) {

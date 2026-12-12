@@ -1,7 +1,7 @@
 #Requires AutoHotkey v2.0
 
 ; ==============================================================================
-; Edge 확장(문서조회 도우미) 설치·업데이트
+; 브라우저 통합연결 커넥터(Edge 확장, 조회도우미와 공용) 설치·업데이트
 ; 조회도우미와 같은 폴더(%LOCALAPPDATA%\Humetro\DocsAuto\edge-extension)를 써서
 ; 같은 확장 ID와 Native Host를 공유한다. 설치 UI는 EdgeInstaller.ahk(조회도우미 install.ahk)를 쓴다.
 ; ==============================================================================
@@ -65,8 +65,26 @@ _InstallEdgeExtensionFiles() {
     FileInstall("edge-extension\manifest.json", DOCS_EXTENSION_DIR "\manifest.json", 1)
 }
 
-; 시작 후 한 번 확인한다. 세션 공유가 준비되지 않았으면 설치/복구를 제안한다.
-; 사용하지 않겠다고 하면 기존 방식(앱 직접 로그인)으로 계속 동작한다.
+; 시작 시 한 번: 확장 파일을 준비하고, Edge에 커넥터가 아예 설치되어 있지 않은지 확인한다.
+; 설치되어 있으면(연결 끊김·업데이트 필요 포함) false — 그 경우는 CheckEdgeExtensionSetup이 메인 창 뒤에 처리한다.
+EdgeExtensionInstallNeeded() {
+    try PrepareEdgeExtensionFiles()
+    catch as err {
+        LogDebug("[Edge확장] 확장 파일 준비 실패: " DescribeError(err))
+        return false
+    }
+    try {
+        if IsExtensionInstalledWithoutOpeningEdge()
+            return false
+    } catch {
+        return false
+    }
+    LogDebug("[Edge확장] 커넥터 미설치 - 시작 시 설치 안내")
+    return true
+}
+
+; 시작 후 한 번 확인한다. 세션 공유가 준비되지 않았으면 설치 창(설치/닫기)을 띄운다.
+; 닫으면 기존 방식(앱 직접 로그인)으로 계속 동작한다.
 CheckEdgeExtensionSetup(*) {
     global EdgeExtensionSetupAsked
     updated := false
@@ -85,18 +103,16 @@ CheckEdgeExtensionSetup(*) {
         return
     EdgeExtensionSetupAsked := true
     LogDebug("[Edge확장] 세션 공유 미준비 | 파일교체=" updated)
-    answer := MsgBox("Edge 로그인 세션을 함께 쓰려면 '문서조회 도우미' 확장 프로그램 설치(또는 업데이트)가 필요합니다.`n"
-        . "설치하면 통합자동화가 Edge 로그인을 끊지 않고 같은 세션을 사용합니다.`n`n지금 설치하시겠습니까?",
-        "Edge 확장 프로그램", "YesNo Iconi 0x40000")
-    if (answer != "Yes") {
-        LogDebug("[Edge확장] 사용자가 설치를 미룸")
-        return
-    }
     RunExtensionInstaller(OnEdgeExtensionInstallerDone, true)
 }
 
 OnEdgeExtensionInstallerDone(succeeded := true, *) {
+    global MainGui
     LogDebug("[Edge확장] 설치기 종료 | 세션공유=" (EdgeExtensionBridgeProbe(3000) ? "준비" : "미준비"))
+    try {
+        MainGui.Show()
+        WinActivate("ahk_id " MainGui.Hwnd)
+    }
 }
 
 ReadEdgeExtensionManifestVersion(path) {

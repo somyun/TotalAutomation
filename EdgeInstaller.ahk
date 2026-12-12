@@ -3,7 +3,9 @@
 ; Main.ahk가 UIA/JSON을 먼저 포함하고 INSTALL_INCLUDED_MODE, DOCS_EXTENSION_DIR, InstallerBridgeProbe를 정의한다.
 ; 원본과 수정 사항을 맞출 때는 이 머리말과 단독 실행 블록 제거만 차이로 남긴다.
 
+; Edge 확장 관리 화면에서 카드를 찾는 실제 확장 이름(조회도우미와 공용 manifest의 name). 화면 문구에는 쓰지 않는다.
 global EXTENSION_NAME := "문서조회 도우미"
+global INSTALLER_DISPLAY_NAME := "통합자동화"
 global installerGui := ""
 global installButton := ""
 global closeButton := ""
@@ -44,7 +46,7 @@ RunExtensionInstaller(completionCallback := 0, forceRepair := false) {
 BuildInstallerGui() {
     global installerGui, installButton, closeButton, progressBar, statusTitle, statusDetail
 
-    installerGui := Gui("+AlwaysOnTop +MinSize520x260", EXTENSION_NAME " 설치")
+    installerGui := Gui("+AlwaysOnTop +MinSize520x260", INSTALLER_DISPLAY_NAME " 설치")
     installerGui.BackColor := "FFFFFF"
     installerGui.SetFont("s10", "Segoe UI")
     installerGui.MarginX := 28
@@ -52,15 +54,15 @@ BuildInstallerGui() {
     installerGui.OnEvent("Close", CloseInstaller)
 
     installerGui.SetFont("s17 w600 c1F2937", "Segoe UI")
-    installerGui.AddText("xm ym w460", "문서조회 도우미")
+    installerGui.AddText("xm ym w460", INSTALLER_DISPLAY_NAME)
     installerGui.SetFont("s10 w400 c5F6B7A", "Segoe UI")
-    installerGui.AddText("xm y+8 w460", "Microsoft Edge 확장 프로그램을 설치합니다.")
+    installerGui.AddText("xm y+8 w460", "Microsoft Edge용 브라우저 통합연결 커넥터")
 
     installerGui.AddText("xm y+22 w460 h1 0x10")
     installerGui.SetFont("s11 w600 c1F2937", "Segoe UI")
     statusTitle := installerGui.AddText("xm y+20 w460", "설치 상태 확인 중…")
     installerGui.SetFont("s9 w400 c5F6B7A", "Segoe UI")
-    statusDetail := installerGui.AddText("xm y+6 w460 h34", "현재 Edge 프로필에 확장 프로그램이 설치되어 있는지 확인하고 있습니다.")
+    statusDetail := installerGui.AddText("xm y+6 w460 h34", "")
 
     progressBar := installerGui.AddProgress("xm y+12 w460 h8 Range0-100 c007B72 BackgroundE5E7EB", 0)
 
@@ -95,7 +97,7 @@ CheckInstallationStatus(*) {
                 installButton.Enabled := false
             } else {
                 installerFinished := false
-                UpdateInstallerStatus("확장 프로그램 연결을 복구해야 합니다", "연결 복구를 누르면 비활성 확장을 먼저 켜고, 활성 상태라면 브리지를 다시 연결합니다.", 55)
+                UpdateInstallerStatus("브라우저 통합연결 커넥터 연결을 복구합니다", "연결 복구를 누르면 비활성 확장을 먼저 켜고, 활성 상태라면 브리지를 다시 연결합니다.", 55)
                 installButton.Text := "연결 복구"
                 installButton.Enabled := true
                 installButton.Focus()
@@ -103,7 +105,7 @@ CheckInstallationStatus(*) {
         } else {
             installerExistingInstallation := false
             InstallerDebugLog("installer.status-check extension-not-installed")
-            UpdateInstallerStatus("확장프로그램을 설치합니다", "msedge 확장프로그램을 설치해야 합니다. 설치를 눌러 진행하세요.", 0)
+            UpdateInstallerStatus("브라우저 통합연결 커넥터를 설치합니다", "msedge 확장프로그램을 설치해야 합니다. 설치를 눌러 진행하세요.", 0)
             installButton.Text := "설치"
             installButton.Enabled := true
             installButton.Focus()
@@ -159,7 +161,7 @@ InstallExtension(*) {
 
     try {
         InstallerDebugLog("installer.install begin button=" installButton.Text " extensionDir=" extensionDir)
-        UpdateInstallerStatus("개발자 모드 경고 유예 확인 중…", "개발자 모드 프로필의 경고 유예 기간을 확인하고 있습니다.", 5)
+        UpdateInstallerStatus("설치 준비 중…", "개발자 모드 프로필의 경고 유예 기간을 확인하고 있습니다.", 5)
         if !EnsureEdgeDeveloperWarningSnooze() {
             throw Error("Edge 재시작이 취소되어 확장 프로그램 설치 또는 연결 복구를 중단했습니다.`n다시 진행하려면 설치 버튼을 눌러 주세요.")
         }
@@ -167,7 +169,7 @@ InstallExtension(*) {
         ; 사용자가 안내에 따라 Edge에서 직접 다시 로드한 뒤 누른 "다시 시도"는
         ; UI의 다시 로드 버튼을 또 찾지 않고 실제 브리지 회복 여부부터 확인한다.
         if installButton.Text = "다시 시도" {
-            UpdateInstallerStatus("수동 다시 로드 확인 중…", "확장 서비스 워커가 다시 연결되었는지 확인하고 있습니다.", 75)
+            UpdateInstallerStatus("연결 확인 중…", "확장 서비스 워커가 다시 연결되었는지 확인하고 있습니다.", 75)
             if WaitForInstallerBridge(3000) {
                 CompleteInstallerRecovery("수동 다시 로드를 확인했습니다.", installerEdgeHwnd)
                 return
@@ -182,19 +184,19 @@ InstallExtension(*) {
         InstallerDebugLog("installer.edge-management-open hwnd=" edgeHwnd)
 
         edgeElement := UIA.ElementFromHandle(edgeHwnd)
-        UpdateInstallerStatus("기존 설치 여부 확인 중…", "현재 Edge 프로필에 같은 확장 프로그램이 있는지 확인하고 있습니다.", 35)
+        UpdateInstallerStatus("설치 상태 확인 중…", "현재 Edge 프로필에 같은 확장 프로그램이 있는지 확인하고 있습니다.", 35)
         if existingExtension := TryGetInstalledExtensionElement(edgeElement, 3) {
             InstallerDebugLog("installer.existing-extension-found")
-            UpdateInstallerStatus("확장 프로그램 상태 확인 중…", "설치된 확장 프로그램의 활성화 상태를 확인하고 있습니다.", 55)
+            UpdateInstallerStatus("커넥터 상태 확인 중…", "설치된 확장 프로그램의 활성화 상태를 확인하고 있습니다.", 55)
             activationResult := EnsureInstalledExtensionEnabled(existingExtension)
             if activationResult < 0
-                throw Error("문서조회 도우미의 활성화 토글을 찾지 못했습니다.`nEdge 확장 관리 화면에서 확장 프로그램을 직접 켠 뒤 다시 시도해 주세요.")
+                throw Error("통합연결 커넥터의 활성화 토글을 찾지 못했습니다.`nEdge 확장 관리 화면에서 확장 프로그램을 직접 켠 뒤 다시 시도해 주세요.")
             if activationResult {
                 InstallerDebugLog("installer.existing-extension-enabled")
-                UpdateInstallerStatus("확장 프로그램을 활성화했습니다", "Native Messaging Host를 다시 연결하고 있습니다.", 65)
+                UpdateInstallerStatus("커넥터를 켰습니다", "Native Messaging Host를 다시 연결하고 있습니다.", 65)
             } else {
                 InstallerDebugLog("installer.existing-extension-already-enabled")
-                UpdateInstallerStatus("확장 프로그램이 활성 상태입니다", "중단된 Native Messaging Host 연결을 복구하고 있습니다.", 65)
+                UpdateInstallerStatus("커넥터 연결 중…", "중단된 Native Messaging Host 연결을 복구하고 있습니다.", 65)
             }
 
             ; 활성화 토글을 누르면 확장 카드의 UIA 요소가 다시 생성될 수 있으므로
@@ -204,7 +206,7 @@ InstallExtension(*) {
             if refreshedExtension
                 existingExtension := refreshedExtension
             InstallNativeHost(existingExtension)
-            UpdateInstallerStatus("브리지 연결 확인 중…", "활성화된 확장 프로그램의 응답을 확인하고 있습니다.", 78)
+            UpdateInstallerStatus("연결 확인 중…", "활성화된 확장 프로그램의 응답을 확인하고 있습니다.", 78)
             if WaitForInstallerBridge(3000) {
                 detail := activationResult
                     ? "확장 프로그램을 활성화하고 Native Messaging Host를 연결했습니다."
@@ -216,7 +218,7 @@ InstallExtension(*) {
 
             ; 활성화와 Native Host 재등록만으로 브리지가 돌아오지 않을 때만
             ; 개발자 모드의 다시 로드를 마지막 복구 수단으로 사용한다.
-            UpdateInstallerStatus("확장 프로그램 다시 로드 중…", "브리지가 응답하지 않아 서비스 워커를 다시 시작하고 있습니다.", 88)
+            UpdateInstallerStatus("커넥터 다시 시작 중…", "브리지가 응답하지 않아 서비스 워커를 다시 시작하고 있습니다.", 88)
             edgeHwnd := EnsureInstallerDeveloperMode(edgeHwnd)
             edgeElement := UIA.ElementFromHandle(edgeHwnd)
             existingExtension := TryGetInstalledExtensionElement(edgeElement, 3)
@@ -238,7 +240,7 @@ InstallExtension(*) {
         }
 
         edgeHwnd := EnsureInstallerDeveloperMode(edgeHwnd)
-        UpdateInstallerStatus("확장 프로그램 설치 중…", "설치 폴더를 Edge에 등록하고 있습니다.", 65)
+        UpdateInstallerStatus("커넥터 설치 중…", "설치 폴더를 Edge에 등록하고 있습니다.", 65)
         edgeElement := UIA.ElementFromHandle(edgeHwnd)
         loadButton := WaitForAnyUIAElement(edgeElement, [
             {Type: "Button", AutomationId: "loadUnpacked"},
@@ -280,18 +282,14 @@ InstallExtension(*) {
         extensionId := FindExtensionId(installedExtension)
         InstallerDebugLog("installer.new-extension-found id=" extensionId)
 
-        UpdateInstallerStatus("핸디웨어 실행 도우미 설치 중…", "Native Messaging Host와 레지스트리를 등록하고 있습니다.", 92)
+        UpdateInstallerStatus("연결 설정 중…", "Native Messaging Host와 레지스트리를 등록하고 있습니다.", 92)
         InstallNativeHost(installedExtension)
         InstallerDebugLog("installer.native-host-installed")
         ReloadInstalledExtensionIfOutdated(edgeHwnd)
 
-        UpdateInstallerStatus("도구 모음에 고정 중…", "주소 표시줄 옆에서 바로 실행할 수 있도록 확장 프로그램을 고정하고 있습니다.", 96)
-        pinned := TryPinInstalledExtension(edgeHwnd)
+        ; 도구 모음 고정 단계는 두지 않는다(Edge가 고정 상태를 유지하지 않음).
         CloseExtensionManagementTab(edgeHwnd)
-        detail := pinned
-            ? "확장 프로그램을 설치하고 주소 표시줄 옆에 고정했습니다."
-            : "확장 프로그램을 설치했습니다. Edge UI에서 고정 상태를 확인해 주세요."
-        FinishInstall("설치가 완료되었습니다", detail, false)
+        FinishInstall("설치가 완료되었습니다", "브라우저 통합연결 커넥터를 설치했습니다.", false)
         InstallerDebugLog("installer.install-complete embedded=" installerEmbedded)
         if installerEmbedded
             CloseInstaller()
@@ -402,7 +400,7 @@ EnsureEdgeDeveloperWarningSnooze(forceRefresh := false) {
     if edgeWasRunning {
         answer := MsgBox(
             "개발자 모드 기간 연장을 위해 브라우저가 재시작됩니다. 작업중인 내용을 모두 저장해주세요. 계속하시겠습니까?",
-            "조회도우미 - 브라우저 재시작 안내",
+            INSTALLER_DISPLAY_NAME " - 브라우저 재시작 안내",
             "YesNo Icon! Default2 0x40000"
         )
         if answer != "Yes" {
@@ -653,10 +651,21 @@ CloseExtensionManagementTab(edgeHwnd) {
         return
     }
     WinActivate(edgeHwnd)
-    if WinWaitActive(edgeHwnd,, 3) {
-        Sleep(250)
-        Send("^w")
+    if !WinWaitActive(edgeHwnd,, 3)
+        return
+    ; 사용자가 보던 탭을 닫지 않도록, 확장 관리 화면(edge://extensions)이 앞에 있을 때만 닫는다.
+    Sleep(250)
+    loop 3 {
+        title := ""
+        try title := WinGetTitle(edgeHwnd)
+        if RegExMatch(title, "i)^(확장|Extensions)(\s|$)") {
+            Send("^w")
+            InstallerDebugLog("installer.extensions-tab closed")
+            return
+        }
+        Sleep(300)
     }
+    InstallerDebugLog("installer.extensions-tab not-front title-skip")
 }
 
 FinishInstall(title, detail, showResult := true) {
@@ -742,52 +751,9 @@ UpdateInstallerStatus(title, detail, progress, isError := false) {
     global statusTitle, statusDetail, progressBar
     statusTitle.Text := title
     statusTitle.SetFont(isError ? "cB3261E" : "c1F2937")
-    statusDetail.Text := detail
+    ; 진행 중 설명은 어려운 용어가 많아 표시하지 않고, 오류일 때만 이유를 보여 준다.
+    statusDetail.Text := isError ? detail : ""
     progressBar.Value := progress
-}
-
-TryPinInstalledExtension(edgeHwnd) {
-    global EXTENSION_NAME
-    try {
-        edgeElement := UIA.ElementFromHandle(edgeHwnd)
-        menuButton := WaitForAnyUIAElement(edgeElement, [
-            {Type: "Button", AutomationId: "toolbar-button-extensions"},
-            {Type: "Button", Name: "확장 프로그램"},
-            {Type: "Button", Name: "Extensions"}
-        ], 5)
-        menuButton.Click()
-        Sleep(500)
-        edgeElement := UIA.ElementFromHandle(edgeHwnd)
-        extensionItem := WaitForAnyUIAElement(edgeElement, [
-            {Type: "MenuItem", Name: EXTENSION_NAME},
-            {Type: "Text", Name: EXTENSION_NAME}
-        ], 5)
-        container := extensionItem
-        Loop 6 {
-            elements := [container]
-            try elements.Push(container.GetChildren(, 4)*)
-            for element in elements {
-                name := ""
-                help := ""
-                try name := String(element.Name)
-                try help := String(element.HelpText)
-                description := name " " help
-                if RegExMatch(description, "i)(도구 모음에서 숨기기|고정 해제|Unpin|Hide from toolbar)")
-                    return true
-                if RegExMatch(description, "i)(도구 모음에 표시|고정|Pin|Show in toolbar)") {
-                    try {
-                        element.Click()
-                        Sleep(400)
-                        return true
-                    }
-                }
-            }
-            try container := container.Parent
-            catch
-                break
-        }
-    }
-    return false
 }
 
 OpenInstalledExtension(edgeHwnd, extensionId) {
@@ -1006,11 +972,11 @@ ReloadInstalledExtensionIfOutdated(edgeHwnd) {
     if WaitForInstallerBridge(3000)
         return
     InstallerDebugLog("installer.bridge-outdated reloading-extension")
-    UpdateInstallerStatus("확장 프로그램 다시 로드 중…", "이전 버전의 서비스 워커를 새 버전으로 교체하고 있습니다.", 94)
+    UpdateInstallerStatus("커넥터 다시 시작 중…", "이전 버전의 서비스 워커를 새 버전으로 교체하고 있습니다.", 94)
     edgeElement := UIA.ElementFromHandle(edgeHwnd)
     extensionElement := TryGetInstalledExtensionElement(edgeElement, 3)
     if !extensionElement || !TryReloadInstalledExtension(extensionElement, edgeElement)
-        throw Error("확장 프로그램이 이전 버전으로 실행 중인데 '다시 로드' 버튼을 찾지 못했습니다.`nEdge 확장 관리 화면에서 문서조회 도우미를 직접 다시 로드한 뒤 다시 시도해 주세요.")
+        throw Error("확장 프로그램이 이전 버전으로 실행 중인데 '다시 로드' 버튼을 찾지 못했습니다.`nEdge 확장 관리 화면에서 통합연결 커넥터(문서조회 도우미)를 직접 다시 로드한 뒤 다시 시도해 주세요.")
     if !WaitForInstallerBridge(8000, 8000)
         throw Error("확장 프로그램을 다시 로드했지만 새 버전의 브리지가 시작되지 않았습니다.`nEdge 확장 관리 화면에서 오류를 확인한 뒤 다시 시도해 주세요.")
     InstallerDebugLog("installer.bridge-outdated reload-complete")
@@ -1084,7 +1050,7 @@ EnsureInstallerDeveloperMode(edgeHwnd) {
     toggleState := -1
     try toggleState := devSwitch.ToggleState
     if toggleState != 1 {
-        UpdateInstallerStatus("개발자 모드 설정 중…", "확장 프로그램을 다시 로드할 수 있도록 준비하고 있습니다.", 84)
+        UpdateInstallerStatus("설치 준비 중…", "확장 프로그램을 다시 로드할 수 있도록 준비하고 있습니다.", 84)
         devSwitch.Click()
         Sleep(500)
     }

@@ -374,6 +374,8 @@ OnWindowClose(*) {
 
 RestoreWindow(*) {
     TrayToast.Close()
+    if !IsObject(MainGui) ; 시작 시 커넥터 설치 창이 떠 있는 동안에는 메인 창이 아직 없다.
+        return
     MainGui.Show()
     WinActivate("ahk_id " MainGui.Hwnd)
     try wv.PostWebMessageAsJson('{"type": "requireAuth"}')
@@ -381,9 +383,23 @@ RestoreWindow(*) {
 OnMessage(0x8500, RestoreWindow)
 
 ; 2. 메인 창
-ShowMainWindow()
-; Edge 세션 공유 확장 준비 상태를 창 표시 뒤에 확인한다(설치/업데이트 필요 시 안내).
-SetTimer(CheckEdgeExtensionSetup, -3000)
+; 브라우저 통합연결 커넥터(Edge 확장)가 설치되어 있지 않으면 사용자 선택창보다 먼저 설치를 안내한다.
+if EdgeExtensionInstallNeeded() {
+    RunExtensionInstaller(OnStartupExtensionInstallerDone)
+} else {
+    ShowMainWindow()
+    ; 설치는 되어 있지만 연결이 끊긴 경우(업데이트·복구)는 창 표시 뒤에 확인한다.
+    SetTimer(CheckEdgeExtensionSetup, -3000)
+}
+
+; 시작 시 설치 창이 닫히면(설치 완료·닫기) 메인 창을 띄우고 앞으로 가져온다.
+OnStartupExtensionInstallerDone(succeeded := false, *) {
+    global EdgeExtensionSetupAsked
+    EdgeExtensionSetupAsked := true ; 같은 실행에서 설치 창을 다시 띄우지 않는다.
+    LogDebug("[Edge확장] 시작 설치 창 종료 | 완료=" (succeeded ? "Y" : "N"))
+    ShowMainWindow()
+    try WinActivate("ahk_id " MainGui.Hwnd)
+}
 
 ; ==============================================================================
 ; 메인 로직
@@ -574,8 +590,8 @@ OnWebMessage(sender, args) {
     else if (command == "cancelNewUser") {
         LoginFlow.HandleCancelNewUser()
     }
-    else if (command == "updatePassword") { ; 설정: 비밀번호 변경(확인 후 저장)
-        LoginFlow.HandleUpdatePassword(msg)
+    else if (command == "passwordPromptResult") { ; 1차 비밀번호 입력 모달 응답
+        LoginFlow.HandlePasswordPromptResult(msg)
     }
     ; --- 2. 데이터/설정 관리 ---
     else if (command == "requestConfig") {
@@ -676,7 +692,7 @@ OnWebMessage(sender, args) {
     else if (command == "saveConfig") { ; 설정 저장
         if msg.Has("data") {
             newConfig := msg["data"]
-            ; 비밀번호는 UI 값이 아니라 저장된 값을 유지한다(변경은 updatePassword로만).
+            ; 비밀번호는 UI 값이 아니라 저장된 값을 유지한다(로그인 확인 때 바뀐 비밀번호만 저장).
             ConfigManager.ReplaceFromUi(newConfig)
             ConfigManager.Save()
 

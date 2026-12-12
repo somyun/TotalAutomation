@@ -44,6 +44,7 @@ Main.exe (64비트)
 - RFC 관련 소스와 `Lib\SapRfcClient.ahk`, 업무별 조회 모듈, `Lib\JSON.ahk`는 `SAPRFC.exe`를 컴파일할 때 포함한다. 배포 PC에서 이 `.ahk` 파일들을 실행하지 않는다.
 - `SAPRFC.exe`는 작업장소, 오더, 적재위치 등 허용된 조회 작업을 명시적인 명령으로 분기한다. 외부 입력으로 임의 RFC 함수명을 받아 실행하는 범용 통로를 만들지 않는다.
 - `Main.exe`는 조회 조건과 결과 파일 경로 등 비밀이 아닌 값만 전달한다. MYSAPSSO2 티켓, 비밀번호 및 복호화된 세션은 명령줄이나 결과 파일에 전달하지 않는다.
+- 예외: SAP 비밀번호 확인(`VerifyPassword`)은 `SapRfcService.VerifyPassword`가 비밀번호를 현재 Windows 사용자 DPAPI 암호문(`protectedPassword`)으로만 요청 파일에 넣는다. `SAPRFC.exe`가 DPAPI로 풀어 RFC 로그온만 시도한 뒤 바로 닫고, 결과 파일에는 `ok / rejected / locked / expired / error` 상태만 쓴다. 요청 파일은 실행 직후 삭제한다. 업무 RFC 호출·조회는 하지 않는다.
 - `SAPRFC.exe`가 기존 DPAPI 세션 저장소를 직접 읽고, 로그인 사용자 일치 여부를 검사한 뒤 티켓을 메모리에서만 사용한다.
 - 결과는 정해진 JSON 스키마와 종료코드로 반환한다. `Main.exe`는 시간초과, 비정상 종료, 결과 파일 부재·형식 오류 및 사용자 전환을 검사하고 실패 시 기존 데이터를 유지한다.
 - 네이티브 DLL 오류가 발생해도 `Main.exe`까지 종료되지 않도록 RFC 호출은 항상 별도 프로세스에 격리한다.

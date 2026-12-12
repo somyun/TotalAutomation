@@ -44,7 +44,9 @@ SetTitleMatchMode 2
 #Include "Lib\Gdip_All.ahk"
 #Include "Lib\TrayToast.ahk"
 
+#Include "Lib\SecretStore.ahk"
 #Include "세션관리.ahk"
+#Include "로그인관리.ahk"
 #Include "단축기능.ahk"
 #Include "유저로그인.ahk"
 #Include "URL.ahk"
@@ -89,10 +91,13 @@ global PendingAutoWorkerImport := 0
 if !ConfigManager.Load()
     ExitApp
 
+; 매크로 후 Reload로 다시 시작했다면 이전 프로세스가 넘긴 2차 비밀번호를 메모리 보관소로 옮긴다.
+SecretStore.RestoreAfterReload()
+
 ; 복호화 실패로 암호가 초기화되었을 경우 알림 메시지 출력
 if (ConfigManager.NeedsPasswordReset) {
-    LogDebug("[경고] 프로그램 위치 변경 또는 복사 감지 - 비밀번호 초기화")
-    MsgBox("프로그램 위치 변경 또는 복사가 감지되어`n저장된 비밀번호가 초기화되었습니다.`n`n[설정] > [내 정보] 메뉴에서 비밀번호를 다시 입력해주세요.", "보안 알림", "Iconi")
+    LogDebug("[경고] 저장 비밀번호 복호화 실패 - 비밀번호 초기화")
+    MsgBox("다른 PC나 다른 Windows 사용자로 옮겨진 설정이라`n저장된 비밀번호를 읽을 수 없어 초기화했습니다.`n`n로그인할 때 통합 비밀번호를, SAP 작업 때 SAP 비밀번호를 다시 입력받습니다.", "보안 알림", "Iconi")
 }
 
 ; ==============================================================================
@@ -227,7 +232,8 @@ PerformReadySequence() {
         try {
             savedID := FileRead(restartFile)
             FileDelete(restartFile)
-            if (savedID != "") {
+            ; 재시작 복구 로그인은 이전 프로세스가 넘긴 2차 비밀번호가 있을 때만 한다(없으면 로그인 화면).
+            if (savedID != "" && SecretStore.Has("pw2")) {
                 ; 복구 로그인 시에도 AHK 내부 상태 동기화 (아래의 로그인 처리와 동일)
                 ConfigManager.Set("appSettings.lastUser", savedID)
 
@@ -242,7 +248,7 @@ PerformReadySequence() {
 
                 LoadConfigData()
 
-                payload := Map("type", "loginSuccess", "profile", profile)
+                payload := Map("type", "loginSuccess", "profile", ConfigManager.UiProfile(profile))
 
                 jsonResp := JSON.stringify(payload)
                 wv.PostWebMessageAsJson(jsonResp)
@@ -268,9 +274,8 @@ PerformReadySequence() {
                 }
 
                 ; 저장 CookieJar 검증 또는 통합 세션 재획득은 백그라운드에서 수행한다.
-                if (profile.Has("webPW") && profile.Has("pw2")
-                    && profile["webPW"] != "" && profile["pw2"] != "")
-                    SessionManager.AcquireAsync(profile, AutoImportWorkersOnLogin)
+                if (profile.Has("webPW") && profile["webPW"] != "")
+                    SessionManager.AcquireAsync(LoginFlow.SessionUser(profile), AutoImportWorkersOnLogin)
 
                 ; 작업보고.sap 파일 갱신 (자동 로그인)
                 UpdateSapFile(savedID)
@@ -545,71 +550,36 @@ OnWebMessage(sender, args) {
     }
     else if (command == "tryLogin") { ; 로그인 처리
         uid := msg.Has("id") ? msg["id"] : ""
+        pw2 := msg.Has("pw2") ? String(msg["pw2"]) : ""
 
-        ; 같은 사용자의 로그인 요청이 짧은 간격으로 중복 수신되면(자동 로그인 + Enter)
-        ; 포털 로그인 시도가 두 번 나가 비밀번호 오류 횟수가 두 배로 쌓인다. 두 번째 요청은 무시한다.
-        static lastTryLoginUid := "", lastTryLoginTick := 0
-        if (uid != "" && uid = lastTryLoginUid && A_TickCount - lastTryLoginTick < 3000) {
+        ; 같은 값의 로그인 요청이 짧은 간격으로 중복 수신되면(자동 제출 + Enter)
+        ; 포털 확인이 두 번 나가 비밀번호 오류 횟수가 두 배로 쌓인다. 두 번째 요청은 무시한다.
+        static lastTryLoginTick := 0
+        if (uid != "" && A_TickCount - lastTryLoginTick < 3000
+            && SecretStore.Get("lasttry") == uid "`n" pw2) {
             LogDebug("중복 로그인 요청 무시. ID: " uid)
             return
         }
-        lastTryLoginUid := uid
         lastTryLoginTick := A_TickCount
-
-        ConfigManager.Set("appSettings.lastUser", uid)
-
-        LogDebug("로그인 프로세스 시작. ID: " uid)
-
-        userRoot := ConfigManager.GetUserRoot(uid)
-        profile := userRoot.Has("profile") ? userRoot["profile"] : Map("id", uid, "name", "Unknown")
-        ConfigManager.CurrentUser := profile
-
-        ; 근무조별 마지막 유저 저장
-        if (profile.Has("team") && profile["team"] != "") {
-            ConfigManager.Set("appSettings.lastUser_" profile["team"], uid)
-        }
-
-        LoadConfigData()
-
-        ; 포털/MIS/EP 통합 CookieJar 세션을 백그라운드에서 획득한다.
-        try {
-            runWebPW := msg.Has("pw") ? msg["pw"] : (profile.Has("webPW") ? profile["webPW"] : "")
-            runPW2 := msg.Has("pw2") ? msg["pw2"] : (profile.Has("pw2") ? profile["pw2"] : "")
-
-            if (runWebPW != "" && runPW2 != "") {
-                sessionUser := profile.Clone()
-                sessionUser["webPW"] := runWebPW
-                sessionUser["pw2"] := runPW2
-                SessionManager.AcquireAsync(sessionUser, AutoImportWorkersOnLogin)
-            } else {
-                LogDebug("통합 세션 획득 생략: 비밀번호(webPW, pw2) 정보 부족")
-            }
-        } catch as e {
-            LogDebug("백그라운드 실행 중 오류 발생: " e.Message)
-        }
-
-        payload := Map("type", "loginSuccess", "profile", profile)
-
-        jsonResp := JSON.stringify(payload)
-        wv.PostWebMessageAsJson(jsonResp)
-
-        ; [추가] 근무 조 정보 전송
-        userTeam := profile.Has("team") ? profile["team"] : ""
-        shiftContext := WorkLogManager.GetCurrentContext(userTeam)
-        shiftPayload := Map("type", "updateShiftStatus", "data", shiftContext)
-        wv.PostWebMessageAsJson(JSON.stringify(shiftPayload))
-        shiftPayload := Map("type", "updateShiftStatus", "data", shiftContext)
-        wv.PostWebMessageAsJson(JSON.stringify(shiftPayload))
-
-        ; [추가] 작업보고.sap 파일 갱신
-        UpdateSapFile(uid)
-
-        ; [추가] 자동 종료 타이머 시작
-        StartAutoExitTimer(profile)
+        SecretStore.Set("lasttry", uid "`n" pw2)
+        pw2 := ""
+        LoginFlow.HandleTryLogin(msg)
+    }
+    else if (command == "verifyNewUser") { ; 새 사용자: 계정 확인 + 정보 조회
+        LoginFlow.HandleVerifyNewUser(msg)
+    }
+    else if (command == "confirmNewUser") { ; 새 사용자: 확인한 정보로 등록 후 로그인
+        LoginFlow.HandleConfirmNewUser(msg)
+    }
+    else if (command == "cancelNewUser") {
+        LoginFlow.HandleCancelNewUser()
+    }
+    else if (command == "updatePassword") { ; 설정: 비밀번호 변경(확인 후 저장)
+        LoginFlow.HandleUpdatePassword(msg)
     }
     ; --- 2. 데이터/설정 관리 ---
     else if (command == "requestConfig") {
-        cfg := ConfigManager.Config
+        cfg := ConfigManager.ForUi()
         payload := Map("type", "loadConfig", "data", cfg)
         wv.PostWebMessageAsJson(JSON.stringify(payload))
     } else if (command == "msgbox") {
@@ -696,36 +666,6 @@ OnWebMessage(sender, args) {
             }
         }
     }
-    else if (command == "addUser") { ; 유저 추가
-        if (msg.Has("data")) {
-            newUser := msg["data"]
-            newID := newUser["id"]
-
-            if ConfigManager.Config["users"].Has(newID) {
-                payload := Map("type", "loginFail", "message", "이미 존재하는 사번입니다.")
-                wv.PostWebMessageAsJson(JSON.stringify(payload))
-            } else {
-                userRoot := Map(
-                    "profile", newUser,
-                    "hotkeys", [],
-                    "presets", Map()
-                )
-                ; UI가 함께 보낸 새 사용자 기본값(단축키, 일지 프리셋)만 반영한다.
-                if (msg.Has("defaults") && msg["defaults"] is Map) {
-                    for key in ["hotkeys", "dailyLogDefaults"] {
-                        if msg["defaults"].Has(key)
-                            userRoot[key] := msg["defaults"][key]
-                    }
-                }
-                ConfigManager.Config["users"][newID] := userRoot
-                ConfigManager.Save()
-
-                profiles := ConfigManager.GetProfiles()
-                payload := Map("type", "initLogin", "users", profiles)
-                wv.PostWebMessageAsJson(JSON.stringify(payload))
-            }
-        }
-    }
     ; --- 3. UI 제어 ---
     else if (command == "minimize") {
         MainGui.Minimize()
@@ -736,7 +676,8 @@ OnWebMessage(sender, args) {
     else if (command == "saveConfig") { ; 설정 저장
         if msg.Has("data") {
             newConfig := msg["data"]
-            ConfigManager.Config := newConfig
+            ; 비밀번호는 UI 값이 아니라 저장된 값을 유지한다(변경은 updatePassword로만).
+            ConfigManager.ReplaceFromUi(newConfig)
             ConfigManager.Save()
 
             ; [Hot Reload] 즉시 적용 로직 (백엔드만 갱신)
@@ -808,6 +749,7 @@ OnWebMessage(sender, args) {
                 FileOpen(stateFile, "w", "UTF-8").Write(JSON.stringify(uiState))
             }
         }
+        SecretStore.HandOffForReload() ; 2차 비밀번호를 재시작한 프로세스로 넘긴다(메모리 전용)
         Reload
     }
     ; --- 7. ERP Webapp 및 헤드리스 갱신 요청 ---
@@ -922,32 +864,13 @@ OnWebMessage(sender, args) {
         wv.PostWebMessageAsJson(JSON.stringify(payload))
 
         ; 2. UI 갱신: 설정창 데이터 및 프리셋
-        cfg := ConfigManager.Config
+        cfg := ConfigManager.ForUi()
         payload := Map("type", "loadConfig", "data", cfg)
         wv.PostWebMessageAsJson(JSON.stringify(payload))
 
         ; 3. UI 갱신: ERP 점검 상태
         ERP점검.ValidLocations := Map() ; 캐시 초기화
         ERP점검.RefreshStatusForToday() ; Firestore 캐시로 로컬 재계산
-
-        ; 4. 비밀번호 변경 시 백그라운드 세션 재시작
-        if (msg.Has("passwordsChanged") && msg["passwordsChanged"]) {
-            uid := ConfigManager.GetCurrentUserID()
-            if (uid != "") {
-                userRoot := ConfigManager.GetUserRoot(uid)
-                if (userRoot.Has("profile")) {
-                    profile := userRoot["profile"]
-                    runWebPW := profile.Has("webPW") ? profile["webPW"] : ""
-                    runPW2 := profile.Has("pw2") ? profile["pw2"] : ""
-
-                    if (runWebPW != "" && runPW2 != "") {
-                        LogDebug("비밀번호 변경 감지: 통합 세션 재획득 (ID: " uid ")")
-                        SessionManager.Clear(true)
-                        SessionManager.AcquireAsync(profile)
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1177,6 +1100,7 @@ StopMacro(*) {
     Hotkey "Esc", "Off"
 
     ; [Refactor] 즉시 Reload (상태는 RunTaskAsync 시작 시 저장됨)
+    SecretStore.HandOffForReload() ; 2차 비밀번호를 재시작한 프로세스로 넘긴다(메모리 전용)
     Reload
 }
 

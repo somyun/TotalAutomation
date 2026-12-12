@@ -60,11 +60,15 @@ class SessionStore {
     static FilePath := A_ScriptDir "\.session.dat"
 
     static BuildBundle(session) {
-        return Map(
+        bundle := Map(
             "version", 2,
             "employeeId", session.EmployeeId,
             "cookies", session.ExportCookies()
         )
+        ; EP 사용자 정보(이름·부서)는 비밀이 아니며 새 사용자 등록 시 기본값으로 쓴다.
+        if session.HasOwnProp("EpUser") && session.EpUser is Map
+            bundle["epUser"] := session.EpUser
+        return bundle
     }
 
     static FromBundle(bundle) {
@@ -75,6 +79,8 @@ class SessionStore {
         session := HttpSession()
         session.EmployeeId := String(bundle["employeeId"])
         session.ImportCookies(bundle["cookies"])
+        if bundle.Has("epUser") && bundle["epUser"] is Map
+            session.EpUser := bundle["epUser"]
         if (session.EmployeeId = "" || session.CookieJar.Count = 0)
             throw Error("복원할 세션 데이터가 비어 있습니다.")
         return session
@@ -320,6 +326,10 @@ class SessionAuthenticator {
                 }
                 LogDebug("Edge 통합포털 세션 공유 시작")
             } else {
+                if (!credentials.Has("2차비번") || credentials["2차비번"] = "") {
+                    LogDebug("Edge 통합포털 세션이 없고 2차 비밀번호가 없어 Edge 로그인을 건너뜁니다.")
+                    return 0
+                }
                 LogDebug("Edge 통합포털 세션이 없어 Edge에서 로그인합니다.")
                 loggedInId := EdgeBridge.Login(employeeId, credentials["1차비번"], credentials["2차비번"])
                 if (loggedInId != "" && loggedInId != employeeId) {
@@ -375,7 +385,21 @@ class SessionAuthenticator {
         return false
     }
 
-    static LoginPortalAndCentralSso(session, credentials) {
+    ; 포털 로그인 화면이 최종 로그인(loginProcess) 전에 거치는 확인 단계만 수행한다.
+    ; 새 포털 세션을 만들지 않으므로 Edge 등에 이미 로그인된 세션을 끊지 않는다.
+    ; 실패하면 LoginPortalAndCentralSso와 같은 메시지로 예외를 던진다.
+    static VerifyPortalCredentials(credentials) {
+        for key in ["사번", "1차비번", "2차비번"] {
+            if !credentials.Has(key) || credentials[key] = ""
+                throw Error("포털 확인에 필요한 사번 또는 비밀번호가 없습니다.")
+        }
+        session := HttpSession()
+        this.RunPortalLoginChecks(session, credentials)
+        LogDebug("포털 계정 확인 성공(로그인 없이 확인)")
+        return true
+    }
+
+    static RunPortalLoginChecks(session, credentials) {
         loginPage := this.BasePortal "/user/login.face?destination=%2Fportal%2F"
         session.StoreCookie(session.ParseUrl(this.BasePortal "/"),
             "EnviewLangKnd=ko; Domain=humetro.busan.kr; Path=/; Secure")
@@ -399,6 +423,13 @@ class SessionAuthenticator {
         if (Trim(secondLogin.Text) != "1")
             throw Error("포털 2차 비밀번호 확인에 실패했습니다.")
         session.Request("POST", this.BasePortal "/user/failReset.face", secondJson, ajaxHeaders)
+        return loginPage
+    }
+
+    static LoginPortalAndCentralSso(session, credentials) {
+        if (!credentials.Has("2차비번") || credentials["2차비번"] = "")
+            throw Error("PW2_REQUIRED: 통합 로그인에 2차 비밀번호가 필요합니다.")
+        loginPage := this.RunPortalLoginChecks(session, credentials)
 
         form := "username=" this.UrlEncode(credentials["사번"])
             . "&userId=" this.UrlEncode(credentials["사번"])
@@ -452,9 +483,9 @@ class SessionAuthenticator {
             case "secondno":
                 throw Error("PASSWORD_CHANGE_REQUIRED: 통합포털 2차 비밀번호 설정이 필요합니다.")
             case "wrongpwd":
-                throw Error("포털 1차 비밀번호가 일치하지 않습니다.")
+                throw Error("포털 1차 비밀번호가 일치하지 않습니다." (fail > 0 ? " (오류 " fail "/5회)" : ""))
         }
-        throw Error("포털 1차 비밀번호 확인에 실패했습니다.")
+        throw Error("포털 1차 비밀번호 확인에 실패했습니다." (fail > 0 ? " (오류 " fail "/5회)" : ""))
     }
 
     static PrepareMisSession(session, employeeId) {
@@ -568,8 +599,31 @@ class SessionAuthenticator {
             "SAPPORTALSDB0=" portalCookie "; Domain=humetro.busan.kr; Path=/")
 
         userValues := this.ExtractEpUserValues(userInfo)
+        session.EpUser := userValues
         this.WarmEpSession(session, kValue, userValues)
         LogDebug("EP/ERP 세션 초기화 성공")
+    }
+
+    ; 이미 준비된 통합 세션으로 EP 사용자 정보(사번·이름·부서)만 다시 읽는다(로그인하지 않음).
+    ; Edge 공유·저장 세션처럼 PrepareEpSession을 거치지 않은 세션에서 새 사용자 등록 시 사용한다.
+    static FetchEpUserValues(session) {
+        timestamp := this.EpochMilliseconds()
+        session.Request("GET", "https://niw.humetro.busan.kr/sso/index.jsp"
+            . "?callType=callMenu&menuType=fwdlogin&bw=chrome&_=" timestamp, "", Map("Referer", this.BasePortal "/"))
+        erpep := session.Request("GET", "https://niw.humetro.busan.kr/erpep.jsp", "", Map(
+            "Referer", this.BasePortal "/portal/default/main/erpportal.page"))
+        if !RegExMatch(erpep.Text, "let authCd = '([^']+)';", &match)
+            throw Error("ERP 인증값을 찾지 못했습니다.")
+        innerUrl := "http://ep.humetro.busan.kr/irj/servlet/prt/portal/prtroot/"
+            . "pcd!3aportal_content!2fhumetro!2fdesktop!2fdesktop.default!2fframeworkPages!2f"
+            . "layout.framework!2fcom.sap.portal.innerpage?K=" match[1]
+            . "&windowId=WID" this.EpochMilliseconds()
+        inner := session.Request("GET", innerUrl, "", Map("Referer", "http://ep.humetro.busan.kr/irj/portal"))
+        if !RegExMatch(inner.Text, 'var\s+userinfo\s*=\s*"UserMasterEntity:\{(.*?)\}"', &userMatch)
+            throw Error("EP 사용자 정보를 찾지 못했습니다.")
+        values := this.ExtractEpUserValues(userMatch[1])
+        session.EpUser := values
+        return values
     }
 
     static ValidateUnifiedSession(session, employeeId) {

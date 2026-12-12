@@ -22,16 +22,21 @@ class ConfigManager {
 
             ; 민감한 필드 복호화
             key := this.GetKey()
-            if (key != "" && this.Config.Has("users")) {
+            needsMigration := false
+            if this.Config.Has("users") {
                 for uid, user in this.Config["users"] {
                     if user.Has("profile") {
                         ; _DecryptProfile이 실패(false)를 반환하면 에러 플래그 설정
-                        if !this._DecryptProfile(user["profile"], key) {
+                        if !this._DecryptProfile(user["profile"], key, &needsMigration) {
                             hasDecryptionError := true
                         }
                     }
                 }
             }
+
+            ; 구 형식(ENC_)·저장된 2차 비밀번호는 새 형식으로 바로 다시 저장한다.
+            if (needsMigration && !hasDecryptionError)
+                this.Save()
 
             ; 복호화 오류가 하나라도 있었다면
             if (hasDecryptionError) {
@@ -141,13 +146,13 @@ class ConfigManager {
         )
     }
 
-    ; 프로필 목록 가져오기 (로그인 화면용 - 모든 유저의 profile 객체 리스트 반환)
+    ; 프로필 목록 가져오기 (로그인 화면용 - 비밀번호를 뺀 profile 사본 리스트 반환)
     static GetProfiles() {
         profiles := []
         if this.Config.Has("users") {
             for uid, data in this.Config["users"] {
                 if data.Has("profile")
-                    profiles.Push(data["profile"])
+                    profiles.Push(this.UiProfile(data["profile"]))
             }
         }
         return profiles
@@ -188,48 +193,128 @@ class ConfigManager {
         return ""
     }
 
+    ; 저장하는 비밀번호는 통합(1차)·SAP 두 가지뿐이다. 2차 비밀번호는 저장하지 않고
+    ; 실행 중에만 SecretStore(메모리 암호화)에 둔다.
+    static SecretFields := ["webPW", "sapPW"]
+
+    ; 디스크에는 현재 Windows 사용자 DPAPI 암호문("DPAPI_")으로 저장한다.
     static _EncryptProfile(profile, key) {
-        fields := ["pw2", "sapPW", "webPW"]
-        for field in fields {
+        if profile.Has("pw2")
+            profile.Delete("pw2")
+        for field in this.SecretFields {
             if profile.Has(field) && profile[field] != "" {
-                ; 사본에서 작업하지만 문제가 발생할 경우 이중 암호화 방지.
-                ; 이미 암호화되었는지 확인용 첨두어 "ENC_"
-                if (SubStr(profile[field], 1, 4) != "ENC_") {
-                    ;데이터 앞에 "_OK_" 검증용 문자열을 붙여서 암호화
-                    profile[field] := "ENC_" . Encrypt("_OK_" profile[field], key)
-                }
+                value := profile[field]
+                if (SubStr(value, 1, 6) = "DPAPI_" || SubStr(value, 1, 4) = "ENC_")
+                    continue ; 이중 암호화 방지
+                encrypted := SessionStore.DpapiProtect("_OK_" value)
+                profile[field] := "DPAPI_" EdgeBridge.Base64Encode(encrypted, encrypted.Size)
             }
         }
     }
 
-    static _DecryptProfile(profile, key) {
-        fields := ["pw2", "sapPW", "webPW"]
-        allSuccess := true ; 전체 성공 여부
+    ; DPAPI_(현재 형식)와 ENC_(구 형식: config.json 파일 ID 키 AES)를 모두 읽는다.
+    ; 구 형식이나 저장된 2차 비밀번호가 있으면 needsMigration을 켜서 새 형식으로 다시 저장하게 한다.
+    static _DecryptProfile(profile, key, &needsMigration := false) {
+        allSuccess := true
+        if profile.Has("pw2") {
+            profile.Delete("pw2")
+            needsMigration := true
+        }
+        for field in this.SecretFields {
+            if !profile.Has(field) || profile[field] = ""
+                continue
+            value := profile[field]
+            try {
+                if (SubStr(value, 1, 6) = "DPAPI_") {
+                    decryptedRaw := SessionStore.DpapiUnprotect(EdgeBridge.Base64Decode(SubStr(value, 7)))
+                } else if (SubStr(value, 1, 4) = "ENC_") {
+                    if (key = "")
+                        throw Error("No legacy key")
+                    decryptedRaw := Decrypt(SubStr(value, 5), key)
+                    needsMigration := true
+                } else {
+                    continue ; 평문(구버전) 값은 그대로 두고 저장 시 암호화한다.
+                }
+                if (SubStr(decryptedRaw, 1, 4) != "_OK_")
+                    throw Error("Decryption Validation Failed")
+                profile[field] := SubStr(decryptedRaw, 5)
+            } catch {
+                profile[field] := ""
+                allSuccess := false
+            }
+        }
+        return allSuccess
+    }
 
-        for field in fields {
-            if profile.Has(field) && profile[field] != "" {
-                if (SubStr(profile[field], 1, 4) == "ENC_") {
-                    try {
-                        decryptedRaw := Decrypt(SubStr(profile[field], 5), key)
+    ; UI로 보내는 사용자 프로필: 비밀번호는 빼고 저장 여부만 알린다.
+    static UiProfile(profile) {
+        result := Map()
+        if !(profile is Map)
+            return result
+        for name, value in profile {
+            if (name = "webPW" || name = "sapPW" || name = "pw2")
+                continue
+            result[name] := value
+        }
+        result["hasWebPW"] := profile.Has("webPW") && profile["webPW"] != "" ? JSON.true : JSON.false
+        result["hasSapPW"] := profile.Has("sapPW") && profile["sapPW"] != "" ? JSON.true : JSON.false
+        return result
+    }
 
-                        ; 복호화된 데이터가 "_OK_"로 시작하는지 검사
-                        if (SubStr(decryptedRaw, 1, 4) == "_OK_") {
-                            ; 검증 성공: 앞의 "_OK_" 4글자를 떼고 실제 데이터만 저장
-                            profile[field] := SubStr(decryptedRaw, 5)
-                        } else {
-                            ; 검증 실패: 강제로 에러 발생시킴
-                            throw Error("Decryption Validation Failed")
-                        }
+    ; UI로 보내는 설정 전체 사본(비밀번호 제외).
+    static ForUi() {
+        copy := JSON.parse(JSON.stringify(this.Config))
+        if copy.Has("users") {
+            for uid, user in copy["users"] {
+                if (user is Map) && user.Has("profile")
+                    user["profile"] := this.UiProfile(user["profile"])
+            }
+        }
+        return copy
+    }
 
-                    } catch {
-                        ; 이제 여기서 확실하게 잡힙니다.
-                        profile[field] := ""
-                        allSuccess := false
+    ; UI가 보낸 설정으로 교체할 때 비밀번호는 UI 값이 아니라 기존 값을 유지한다.
+    ; 비밀번호 변경은 검증을 거치는 별도 명령(updatePassword)으로만 한다.
+    static ReplaceFromUi(newConfig) {
+        if !(newConfig is Map)
+            return
+        if newConfig.Has("users") {
+            for uid, user in newConfig["users"] {
+                if !(user is Map) || !user.Has("profile") || !(user["profile"] is Map)
+                    continue
+                profile := user["profile"]
+                for name in ["webPW", "sapPW", "pw2", "hasWebPW", "hasSapPW"] {
+                    if profile.Has(name)
+                        profile.Delete(name)
+                }
+                if this.Config.Has("users") && this.Config["users"].Has(uid) {
+                    oldProfile := this.Config["users"][uid].Get("profile", Map())
+                    for field in this.SecretFields {
+                        if oldProfile.Has(field)
+                            profile[field] := oldProfile[field]
                     }
                 }
             }
         }
-        return allSuccess ; 성공하면 true, 하나라도 실패하면 false 반환
+        this.Config := newConfig
+    }
+
+    static SetUserSecret(userID, field, value) {
+        if !this._SecretIndex(field)
+            throw Error("저장할 수 없는 비밀번호 항목입니다.")
+        profile := this.GetUserRoot(userID)["profile"]
+        profile[field] := value
+        if (this.GetCurrentUserID() = userID && IsObject(this.CurrentUser))
+            this.CurrentUser[field] := value
+        this.Save()
+    }
+
+    static _SecretIndex(field) {
+        for index, name in this.SecretFields {
+            if (name = field)
+                return index
+        }
+        return 0
     }
 
     ; JSONBin.io 클라우드 저장

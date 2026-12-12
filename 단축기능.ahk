@@ -282,7 +282,7 @@ class ShortcutActions {
             cUIA.WaitElement({ ClassName: "btn_login" }, 1000).Invoke()
 
             ; 2차 비밀번호
-            cUIA.WaitElement({ AutomationId: "certi_num" }, 3000).Value := user["pw2"]
+            cUIA.WaitElement({ AutomationId: "certi_num" }, 3000).Value := SecretStore.Get("pw2")
             cUIA.WaitElement({ ClassName: "btn_blue" }, 1000).Invoke()
 
             ; 브라우저 접미사나 SetTitleMatchMode 설정에 영향을 받지 않도록 InStr 기반 대기 로직 적용 (최대 5초)

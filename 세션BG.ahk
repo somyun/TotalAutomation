@@ -70,11 +70,14 @@ LogDebug("통합 세션 백그라운드 획득 시작")
 try {
     request := ReadAcquireRequest()
     credentials := request.Credentials
-    for key in ["사번", "1차비번", "2차비번"] {
+    ; 2차 비밀번호는 Edge 공유·저장 세션으로 충분하면 비어 있을 수 있다(직접 로그인 시 PW2_REQUIRED).
+    for key in ["사번", "1차비번"] {
         if !credentials.Has(key) || credentials[key] = ""
             throw Error("통합 로그인 인증정보가 완전하지 않습니다.")
     }
 
+    if !credentials.Has("2차비번")
+        credentials["2차비번"] := ""
     employeeId := credentials["사번"]
     session := SessionAuthenticator.Acquire(credentials)
     credentials["1차비번"] := ""

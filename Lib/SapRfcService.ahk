@@ -2,6 +2,18 @@ class SapRfcService {
     static Ready := !A_IsCompiled
     static Busy := false
     static VerifyHelper() => this.Execute(Map("command", "Version"), 10000)
+    ; SAP 비밀번호로 RFC 로그온만 시도하고 닫는다(창 없음). 반환: ok | rejected | locked | expired | error
+    ; 비밀번호는 명령줄이 아니라 요청 파일에 DPAPI 암호문으로만 넣고, 요청 파일은 실행 후 삭제한다.
+    static VerifyPassword(employeeId, password) {
+        if !this.Ready
+            throw Error("SAPRFC.exe 설치가 완료되지 않았습니다. 프로그램을 다시 실행해주세요.")
+        if !RegExMatch(employeeId, "^\d+$") || password = ""
+            throw Error("SAP 비밀번호 확인 정보가 올바르지 않습니다.")
+        result := this.Execute(Map("command", "VerifyPassword", "employeeId", String(employeeId),
+            "protectedPassword", EdgeBridge.ProtectText(password)), 30000)
+        status := result.Has("logon") ? String(result["logon"]) : "error"
+        return status ~= "^(ok|rejected|locked|expired)$" ? status : "error"
+    }
     static Query(request) {
         if !this.Ready
             throw Error("SAPRFC.exe 설치가 완료되지 않았습니다. 프로그램을 다시 실행해주세요.")

@@ -65,9 +65,10 @@
             <p id="pwd-user-id" style="text-align:center; color:#666; margin-top:-10px;">({{ selectedUser?.id || '' }})</p>
             <div class="login-input-area" style="width:100%; margin:20px 0;">
                 <input type="password" id="login-pw2" placeholder="2차 비밀번호를 입력하세요"
-                    class="full-width-input" :value="auth.loginPw" maxlength="6"
+                    class="full-width-input" :value="auth.loginPw" maxlength="6" :disabled="auth.loginBusy"
                     @input="loginPwInput" @keydown.enter="login">
             </div>
+            <p class="register-status" v-if="auth.loginMessage" style="text-align:center;">{{ auth.loginMessage }}</p>
             <div class="login-actions" style="justify-content:center; display:flex;">
                 <button class="primary-btn" @click="login" style="width:100%;">로그인</button>
             </div>
@@ -75,48 +76,59 @@
 
         <div id="add-user-view" v-show="auth.view === 'add'">
             <h3>새 사용자 등록</h3>
-            <div class="form-row">
-                <div class="form-group"><label>이름 *</label><input type="text" id="new-name" v-model="auth.form.name"></div>
-                <div class="form-group"><label>사번 *</label><input type="text" id="new-id" maxlength="6"
-                    :value="auth.form.id" @input="numericFormInput('id', $event)"></div>
-            </div>
-            <div class="form-row">
-                <div class="form-group"><label>부서 *</label>
-                    <select id="new-dept" style="width:100%;" v-model="auth.form.department">
-                        <option value="">선택하세요</option>
-                        <option v-for="dept in departments" :key="dept.value" :value="dept.value">{{ dept.name }}</option>
-                    </select>
+            <template v-if="auth.register.step === 'form'">
+                <p class="register-hint">입력한 정보로 통합포털·SAP 로그인을 확인한 뒤, 이름·분소·근무조를 포털에서 불러옵니다.<br>SAP PW를 비워 두면 처음 SAP 작업 때 입력받습니다.</p>
+                <div class="form-row">
+                    <div class="form-group"><label>사번 *</label><input type="text" id="new-id" maxlength="6"
+                        :class="{ 'inputs-error': auth.register.errorField === 'id' }" :disabled="auth.register.busy"
+                        :value="auth.form.id" @input="numericFormInput('id', $event)"></div>
+                    <div class="form-group"><label>통합 PW *</label><input type="password" id="new-webpw"
+                        :class="{ 'inputs-error': auth.register.errorField === 'webPW' }" :disabled="auth.register.busy"
+                        v-model="auth.form.webPW"></div>
                 </div>
-                <div class="form-group"><label>근무조 *</label>
-                    <select id="new-team" style="width:100%;" v-model="auth.form.team">
-                        <option v-for="team in teams" :key="team" :value="team">{{ team }}</option>
-                    </select>
+                <div class="form-row">
+                    <div class="form-group"><label>2차 PW *</label><input type="password" id="new-pw2" maxlength="6"
+                        :class="{ 'inputs-error': auth.register.errorField === 'pw2' }" :disabled="auth.register.busy"
+                        :value="auth.form.pw2" @input="numericFormInput('pw2', $event)"></div>
+                    <div class="form-group"><label>SAP PW</label><input type="password" id="new-sappw"
+                        :class="{ 'inputs-error': auth.register.errorField === 'sapPW' }" :disabled="auth.register.busy"
+                        v-model="auth.form.sapPW" @keydown.enter="submit"></div>
                 </div>
-            </div>
-            <div class="form-row">
-                <div class="form-group"><label>통합 PW *</label><input type="password" id="new-webpw" v-model="auth.form.webPW"></div>
-                <div class="form-group"><label :class="{ 'validation-success': webPasswordsMatch }">확인 *</label>
-                    <input type="password" id="new-webpw2" v-model="auth.form.webPWConfirm"
-                        :class="{ 'inputs-match': webPasswordsMatch, 'inputs-error': auth.form.webPWConfirm && !webPasswordsMatch }"></div>
-            </div>
-            <div class="form-row">
-                <div class="form-group"><label>2차 PW *</label><input type="password" id="new-pw2" maxlength="6"
-                    :value="auth.form.pw2" @input="numericFormInput('pw2', $event)"></div>
-                <div class="form-group"><label :class="{ 'validation-success': secondPasswordsMatch }">확인 *</label>
-                    <input type="password" id="new-pw2-confirm" maxlength="6" :value="auth.form.pw2Confirm"
-                        @input="numericFormInput('pw2Confirm', $event)"
-                        :class="{ 'inputs-match': secondPasswordsMatch, 'inputs-error': auth.form.pw2Confirm && !secondPasswordsMatch }"></div>
-            </div>
-            <div class="form-row">
-                <div class="form-group"><label>SAP PW</label><input type="password" id="new-sappw" v-model="auth.form.sapPW"></div>
-                <div class="form-group"><label :class="{ 'validation-success': sapPasswordsMatch }">확인</label>
-                    <input type="password" id="new-sappw2" v-model="auth.form.sapPWConfirm"
-                        :class="{ 'inputs-match': sapPasswordsMatch, 'inputs-error': auth.form.sapPWConfirm && !sapPasswordsMatch }"></div>
-            </div>
-            <div class="actions" style="margin-top:10px;">
-                <button class="primary-btn" @click="submit">등록</button>
-                <button class="secondary-btn" @click="cancelAdd">취소</button>
-            </div>
+                <p class="register-status" v-if="auth.register.message"
+                    :class="{ 'register-error': auth.register.isError }">{{ auth.register.message }}</p>
+                <div class="actions" style="margin-top:10px;">
+                    <button class="primary-btn" @click="submit" :disabled="auth.register.busy">{{ auth.register.busy ? '확인 중...' : '확인' }}</button>
+                    <button class="secondary-btn" @click="cancelAdd">취소</button>
+                </div>
+            </template>
+            <template v-else>
+                <p class="register-hint">포털에서 불러온 정보입니다. 맞는지 확인하고 등록하세요.</p>
+                <p class="register-status" v-if="auth.register.notice">{{ auth.register.notice }}</p>
+                <p class="register-status register-error" v-if="auth.register.sapWarning">{{ auth.register.sapWarning }}</p>
+                <div class="form-row">
+                    <div class="form-group"><label>사번</label><input type="text" :value="auth.register.profile.id" disabled></div>
+                    <div class="form-group"><label>이름 *</label><input type="text" id="confirm-name" v-model="auth.register.profile.name"></div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group"><label>분소 *</label>
+                        <select id="confirm-dept" style="width:100%;" v-model="auth.register.profile.arbpl">
+                            <option value="">선택하세요</option>
+                            <option v-for="dept in departments" :key="dept.value" :value="dept.value">{{ dept.name }}</option>
+                        </select>
+                    </div>
+                    <div class="form-group"><label>근무조 *</label>
+                        <select id="confirm-team" style="width:100%;" v-model="auth.register.profile.team">
+                            <option value="">선택하세요</option>
+                            <option v-for="team in teams" :key="team" :value="team">{{ team }}</option>
+                        </select>
+                    </div>
+                </div>
+                <p class="register-status register-error" v-if="auth.register.isError && auth.register.message">{{ auth.register.message }}</p>
+                <div class="actions" style="margin-top:10px;">
+                    <button class="primary-btn" @click="confirmRegister">등록</button>
+                    <button class="secondary-btn" @click="cancelAdd">취소</button>
+                </div>
+            </template>
         </div>
     </div>
 
@@ -988,16 +1000,24 @@
                     </div>
                     <hr>
                     <h3>비밀번호 관리</h3>
+                    <p class="register-hint">저장된 비밀번호는 표시하지 않습니다. 포털·SAP에서 비밀번호를 바꿨다면 새 비밀번호를 입력하고 [변경]을 누르세요. 로그인을 확인한 뒤에만 저장합니다.
+                        2차 비밀번호는 저장하지 않고 로그인할 때마다 입력받습니다.</p>
                     <div class="std-form-row"><label class="std-label fixed-70">통합 PW</label>
-                        <input type="password" id="user-webpw" class="std-input" v-model="settings.profile.webPW" @input="changed">
+                        <input type="password" id="user-webpw" class="std-input" v-model="settings.passwordChange.webPW.value"
+                            :placeholder="settings.profile.hasWebPW ? '저장됨 · 새 비밀번호 입력' : '등록 안 됨'"
+                            :disabled="settings.passwordChange.webPW.busy" @keydown.enter="changePassword('webPW')">
+                        <button class="secondary-btn" :disabled="settings.passwordChange.webPW.busy" @click="changePassword('webPW')">변경</button>
                     </div>
-                    <div class="std-form-row"><label class="std-label fixed-70">2차 PW</label>
-                        <input type="password" id="user-pw2" class="std-input" maxlength="6"
-                            v-model="settings.profile.pw2" @input="changed">
-                    </div>
+                    <p class="register-status" v-if="settings.passwordChange.webPW.message"
+                        :class="{ 'register-error': !settings.passwordChange.webPW.ok && !settings.passwordChange.webPW.busy }">{{ settings.passwordChange.webPW.message }}</p>
                     <div class="std-form-row"><label class="std-label fixed-70">SAP PW</label>
-                        <input type="password" id="user-sappw" class="std-input" v-model="settings.profile.sapPW" @input="changed">
+                        <input type="password" id="user-sappw" class="std-input" v-model="settings.passwordChange.sapPW.value"
+                            :placeholder="settings.profile.hasSapPW ? '저장됨 · 새 비밀번호 입력' : '등록 안 됨'"
+                            :disabled="settings.passwordChange.sapPW.busy" @keydown.enter="changePassword('sapPW')">
+                        <button class="secondary-btn" :disabled="settings.passwordChange.sapPW.busy" @click="changePassword('sapPW')">변경</button>
                     </div>
+                    <p class="register-status" v-if="settings.passwordChange.sapPW.message"
+                        :class="{ 'register-error': !settings.passwordChange.sapPW.ok && !settings.passwordChange.sapPW.busy }">{{ settings.passwordChange.sapPW.message }}</p>
                 </div>
 
                 <div id="tab-worker" class="settings-tab-pane"

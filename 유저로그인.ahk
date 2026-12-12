@@ -506,7 +506,7 @@ class WebAutoLogin {
 
         ; IsLoggedIn 5초 대기 (50회 x 100ms)
         if !this.IsLoggedIn(cUIA, true, 50) {
-            return this.Login(user["id"], user.Has("webPW") ? user["webPW"] : "", user.Has("pw2") ? user["pw2"] : "",
+            return this.Login(user["id"], user.Has("webPW") ? user["webPW"] : "", SecretStore.Get("pw2"),
             cUIA)
         }
         return cUIA
@@ -586,8 +586,8 @@ class WebAutoLogin {
                 foundEl := cUIA.WaitElement([{ AutomationId: "userId" }, { Name: "업무일지 업무일지" }], 10000)
                 if (foundEl.AutomationId == "userId") {
                     user := ConfigManager.CurrentUser
-                    if this.Login(user["id"], user.Has("webPW") ? user["webPW"] : "", user.Has("pw2") ? user["pw2"] :
-                        "", cUIA) {
+                    if this.Login(user["id"], user.Has("webPW") ? user["webPW"] : "", SecretStore.Get("pw2"),
+                        cUIA) {
                         cUIA.navigate(this.ERP_PortalURL, , 10000)
                         cUIA.WaitElement({ Name: "업무일지 업무일지" }, 10000)
                     } else {

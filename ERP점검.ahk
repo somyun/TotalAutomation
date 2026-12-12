@@ -15,8 +15,11 @@ class ERP점검 {
         userID := msg.Has("ID") ? msg["ID"] : ""
         userPW := msg.Has("sapPW") ? msg["sapPW"] : ""
 
+        ; SAP GUI 로그인 전에 RFC 로그온으로 비밀번호를 확인한다(창 없음).
+        ; 틀렸거나 바뀌었으면 새 비밀번호를 받아 확인 후 저장하고, 취소하면 중단한다.
+        userPW := LoginFlow.EnsureSapPassword(userID, userPW)
         if (userPW == "") {
-            MsgBox("SAP PW 지정되지 않아 실행할 수 없습니다", "오류", "iconx")
+            MsgBox("SAP 비밀번호를 확인하지 못해 실행할 수 없습니다", "오류", "iconx")
             return false
         }
 

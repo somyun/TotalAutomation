@@ -127,3 +127,58 @@ AddRange(rfc, table, name, value, option := "EQ", high := "") {
     for field, data in Map("FIELD_NAME", name, "SIGN", "I", "OPTION", option, "LOW_VALUE", value, "HIGH_VALUE", high)
         rfc.Set(row, field, data)
 }
+
+; DPAPI(현재 Windows 사용자)로 보호된 Base64 문자열을 복호화한다.
+UnprotectBase64Text(base64Text) {
+    bytes := 0
+    if !DllCall("Crypt32\CryptStringToBinaryW", "Str", base64Text, "UInt", 0, "UInt", 1, "Ptr", 0, "UIntP", &bytes, "Ptr", 0, "Ptr", 0) || !bytes
+        throw Error("Invalid protected text")
+    encrypted := Buffer(bytes, 0)
+    DllCall("Crypt32\CryptStringToBinaryW", "Str", base64Text, "UInt", 0, "UInt", 1, "Ptr", encrypted, "UIntP", &bytes, "Ptr", 0, "Ptr", 0)
+    input := Buffer(A_PtrSize * 2, 0), output := Buffer(A_PtrSize * 2, 0)
+    NumPut("UInt", bytes, input, 0), NumPut("Ptr", encrypted.Ptr, input, A_PtrSize)
+    if !DllCall("Crypt32\CryptUnprotectData", "Ptr", input, "Ptr", 0, "Ptr", 0, "Ptr", 0, "Ptr", 0, "UInt", 1, "Ptr", output, "Int")
+        throw OSError(A_LastError, "Protected text decrypt")
+    ptr := NumGet(output, A_PtrSize, "Ptr")
+    try return StrGet(ptr, NumGet(output, 0, "UInt"), "UTF-8")
+    finally {
+        DllCall("RtlZeroMemory", "Ptr", ptr, "UPtr", NumGet(output, 0, "UInt"))
+        DllCall("LocalFree", "Ptr", ptr)
+    }
+}
+
+; 사번/비밀번호로 RFC 로그온만 시도하고 바로 닫는다(함수 호출 없음, 창 없음).
+; 결과 logon: ok | rejected | locked | expired | error. 비밀번호와 SAP 원문 메시지는 결과에 넣지 않는다.
+VerifySapPassword(request) {
+    employeeId := request["employeeId"]
+    if !RegExMatch(employeeId, "^\d+$")
+        throw Error("Invalid employee")
+    password := UnprotectBase64Text(request["protectedPassword"])
+    rfc := 0
+    try {
+        rfc := SapRfcClient()
+        try {
+            rfc.Open(Map("mshost", "erpdb.humetro.busan.kr", "msserv", "3600", "sysid", "BEP", "group", "ERP_BEP", "client", "100", "user", employeeId, "passwd", password, "lang", "EN", "trace", "0"))
+            status := "ok"
+        } catch {
+            status := ClassifySapLogonError(NumGet(rfc.err, 0, "Int"), StrGet(rfc.err.Ptr + 264, "UTF-16"))
+        }
+        return Map("ok", JSON.true, "rows", [], "logon", status)
+    } finally {
+        password := ""
+        if IsObject(rfc)
+            rfc.Close()
+    }
+}
+
+; RFC_RC: 1=통신 실패, 2=로그온 실패. 로그온 실패는 영어 메시지(lang=EN)로 원인을 나눈다.
+ClassifySapLogonError(code, message) {
+    if code != 2
+        return "error"
+    lower := StrLower(message)
+    if InStr(lower, "locked") || InStr(lower, "too many")
+        return "locked"
+    if InStr(lower, "expired") || InStr(lower, "must be changed") || InStr(lower, "initial password")
+        return "expired"
+    return "rejected"
+}

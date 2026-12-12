@@ -8,9 +8,17 @@ class SessionManager {
     static CurrentUser := 0
     static ReadyCallbacks := []
     static ErrorCallbacks := []
-    ; 마지막으로 포털 인증에 실패한 자격정보(메모리에만 보관). 같은 비밀번호로 자동 재시도하면
-    ; 포털 오류 횟수(5회 잠금)만 늘어나므로, 비밀번호가 바뀌기 전까지 재시도를 막는다.
-    static AuthFailure := 0
+    ; 마지막으로 포털 인증에 실패한 자격정보는 SecretStore("authfail")에 암호화해 둔다. 같은 비밀번호로
+    ; 자동 재시도하면 포털 오류 횟수(5회 잠금)만 늘어나므로, 비밀번호가 바뀌기 전까지 재시도를 막는다.
+    static AuthFailure {
+        get => SecretStore.Has("authfail")
+        set {
+            if !value
+                SecretStore.Delete("authfail")
+        }
+    }
+    ; 새 사용자 등록 중에는 세션 준비 후 근태·작업자 자동 조회를 하지 않는다(로그인 전 상태).
+    static SkipReadyHooks := false
 
     static AcquireAsync(user, onReady := 0, onError := 0) {
         if IsObject(onReady)
@@ -24,18 +32,23 @@ class SessionManager {
             this.Fail("로그인 사용자 정보가 없습니다.")
             return false
         }
-        if !user.Has("webPW") || user["webPW"] = "" || !user.Has("pw2") || user["pw2"] = "" {
-            this.Fail("통합 비밀번호 또는 2차 비밀번호가 등록되지 않았습니다.")
+        if !user.Has("webPW") || user["webPW"] = "" {
+            this.Fail("통합 비밀번호가 등록되지 않았습니다.")
             return false
         }
+        ; 2차 비밀번호는 비어 있을 수 있다. Edge 공유·저장 세션이 없을 때만 필요하다(PW2_REQUIRED).
+        if !user.Has("pw2")
+            user["pw2"] := SecretStore.Get("pw2")
         if this._IsBlockedCredential(user) {
             LogDebug("인증 실패 이력이 있는 동일 비밀번호라 포털 로그인을 시도하지 않음. ID: " user["id"])
             this.Fail("AUTH_BLOCKED: 저장된 통합 비밀번호가 포털과 일치하지 않아 로그인을 중단했습니다. "
-                . "계정 잠금을 막기 위해 같은 비밀번호로는 다시 시도하지 않습니다. 설정에서 비밀번호를 수정해 주세요.")
+                . "계정 잠금을 막기 위해 같은 비밀번호로는 다시 시도하지 않습니다.")
             return false
         }
 
-        this.CurrentUser := user
+        ; 비밀번호는 보관하지 않고 사번만 기억한다(재획득 시 ConfigManager·SecretStore에서 다시 읽음).
+        this.CurrentUser := Map("id", user["id"])
+        SecretStore.Set("lastattempt", user["id"] "`n" user["webPW"] "`n" user["pw2"])
         this.Session := 0
         this.State := "acquiring"
         this.NotifyState("acquiring")
@@ -104,6 +117,9 @@ class SessionManager {
                 }
 
                 ; 작업자 자동 조회보다 근태 조회를 먼저 끝내 업무일지 상태가 누락되지 않게 한다.
+                ; 새 사용자 등록 중(로그인 전)에는 등록 완료 후 LoginFlow.CompleteLogin이 실행한다.
+                if this.SkipReadyHooks
+                    return
                 try RequestGuntaeData()
                 try RunPendingAutoImportWorkers(session)
                 try SetTimer AutoRefreshERPOrder, 3600000
@@ -248,7 +264,8 @@ class SessionManager {
     }
 
     static Reacquire(onReady := 0, onError := 0) {
-        user := IsObject(this.CurrentUser) ? this.CurrentUser : ConfigManager.CurrentUser
+        ; 비밀번호는 보관하지 않으므로 현재 로그인 사용자의 저장 프로필과 메모리의 2차 비밀번호로 다시 만든다.
+        user := LoginFlow.SessionUser(ConfigManager.CurrentUser)
         this.Clear(true)
         return this.AcquireAsync(user, onReady, onError)
     }
@@ -285,28 +302,29 @@ class SessionManager {
     }
 
     static _IsBlockedCredential(user) {
-        failure := this.AuthFailure
-        return IsObject(failure)
-            && failure.Id = user["id"]
-            && failure.WebPW == user["webPW"]
-            && failure.PW2 == user["pw2"]
+        if !SecretStore.Has("authfail")
+            return false
+        return SecretStore.Get("authfail") == user["id"] "`n" user["webPW"] "`n" user["pw2"]
     }
 
     static Fail(message) {
         this.Session := 0
         this.State := "error"
         LogDebug("통합 세션 오류: " message)
-        if this.IsAuthRejected(message) && IsObject(this.CurrentUser)
-            && this.CurrentUser.Has("id") && this.CurrentUser.Has("webPW") && this.CurrentUser.Has("pw2") {
-            this.AuthFailure := {Id: this.CurrentUser["id"], WebPW: this.CurrentUser["webPW"], PW2: this.CurrentUser["pw2"]}
-        }
+        if this.IsAuthRejected(message) && SecretStore.Has("lastattempt")
+            SecretStore.Set("authfail", SecretStore.Get("lastattempt"))
         BackgroundProcessManager.SendInput("SESSION_SAVED")
-        displayMessage := RegExReplace(message, "^(PASSWORD_CHANGE_REQUIRED|PORTAL_LOCKED|AUTH_BLOCKED):\s*")
+        displayMessage := RegExReplace(message, "^(PASSWORD_CHANGE_REQUIRED|PORTAL_LOCKED|AUTH_BLOCKED|PW2_REQUIRED):\s*")
         this.NotifyState("error", displayMessage)
-        if (InStr(message, "PASSWORD_CHANGE_REQUIRED:") = 1)
-            SetTimer(ObjBindMethod(this, "PromptPasswordChange", displayMessage), -100)
-        else if this.IsAuthRejected(message) || InStr(message, "AUTH_BLOCKED:") = 1
-            SetTimer(ObjBindMethod(this, "PromptAuthFailure", displayMessage), -100)
+        ; 새 사용자 등록 중에는 등록 화면이 결과를 처리한다.
+        if !this.SkipReadyHooks {
+            if (InStr(message, "PASSWORD_CHANGE_REQUIRED:") = 1)
+                SetTimer(ObjBindMethod(this, "PromptPasswordChange", displayMessage), -100)
+            else if (InStr(message, "PW2_REQUIRED:") = 1)
+                SetTimer(ObjBindMethod(this, "RequestSecondPassword"), -100)
+            else if this.IsAuthRejected(message) || InStr(message, "AUTH_BLOCKED:") = 1
+                SetTimer(ObjBindMethod(LoginFlow, "RecoverFromAuthFailure", message), -100)
+        }
 
         callbacks := this.ErrorCallbacks
         this.ReadyCallbacks := []
@@ -316,6 +334,17 @@ class SessionManager {
             catch
                 continue
         }
+    }
+
+    ; 재시작 후 2차 비밀번호를 넘겨받지 못했고 새로 로그인해야 하면 2차 비밀번호를 다시 입력받는다.
+    static RequestSecondPassword() {
+        global wv
+        if (ConfigManager.GetCurrentUserID() = "")
+            return
+        LogDebug("통합 로그인에 2차 비밀번호가 필요해 입력 화면을 표시합니다.")
+        try RestoreWindow()
+        catch
+            try wv.PostWebMessageAsJson('{"type": "requireAuth"}')
     }
 
     ; 포털이 주기적 비밀번호 변경(1차/2차)을 요구하면 안내 후 브라우저로 통합포털 로그인 페이지를 열고 종료한다.
@@ -329,8 +358,8 @@ class SessionManager {
         LogDebug("비밀번호 변경 요청 감지: 안내 후 통합포털 로그인 페이지를 열고 종료합니다.")
         MsgBox(detail
             . "`n`n확인을 누르면 브라우저에서 통합포털 로그인 페이지를 엽니다."
-            . "`n포털에서 비밀번호를 변경한 뒤, 프로그램을 다시 실행해"
-            . "`n설정에서 변경된 비밀번호로 수정해 주세요."
+            . "`n포털에서 비밀번호를 변경한 뒤 프로그램을 다시 실행해 로그인하면"
+            . "`n새 통합 비밀번호를 입력받아 저장합니다."
             . "`n`n프로그램은 자동으로 종료됩니다.",
             "비밀번호 변경 안내", "Iconi 0x40000")
 

@@ -13,6 +13,8 @@ RunSapRfcRequest(request) {
     command := request["command"]
     if command = "Version"
         return Map("ok", JSON.true, "rows", [])
+    if command = "VerifyPassword"
+        return VerifySapPassword(request)
     if command != "Locations" && command != "LocationMaintenance" && command != "MaterialLocations"
         throw Error("Unsupported command")
     employeeId := request["employeeId"]

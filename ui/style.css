@@ -2617,3 +2617,22 @@ input:checked+.slider:before {
     opacity: 1;
     transition: opacity 0.2s ease-in-out; /* fast show */
 }
+
+/* 새 사용자 등록·로그인 확인 상태 */
+.register-hint {
+    font-size: 12px;
+    color: #666;
+    margin: 0 0 10px;
+    line-height: 1.5;
+}
+
+.register-status {
+    font-size: 12px;
+    color: #555;
+    margin: 6px 0;
+    white-space: pre-line;
+}
+
+.register-status.register-error {
+    color: #d32f2f;
+}

@@ -12,7 +12,7 @@
 class EdgeBridge {
     static Dir := EnvGet("LOCALAPPDATA") "\Humetro\GongramBridge"
     static RequiredProtocolVersion := "3"
-    static RequiredExtensionVersion := 7
+    static RequiredExtensionVersion := 9
     static RequiredFeature := "dpapi-session-cookies"
 
     ; Native Host가 실행 중이고(=확장 서비스 워커가 연결됨) 프로토콜이 맞는지 확인한다.
@@ -126,6 +126,23 @@ class EdgeBridge {
         lines := this.Request("worklog.open", encoded, "", timeoutMs)
         if !lines.Length || lines[1] = ""
             throw Error("업무일지 열기 응답이 비어 있습니다.")
+        return JSON.parse(this.Base64DecodeText(lines[1]))
+    }
+
+    ; 기준일(yyyy-MM-dd)이 같은 업무일지 창을 찾는다. 찾으면 탭 번호, 없으면 0.
+    static FindWorkLog(gijund, tabId := 0, focus := true, timeoutMs := 20000) {
+        params := Map("gijund", gijund, "tabId", tabId, "focus", focus ? JSON.true : JSON.false)
+        lines := this.Request("worklog.find", this.Base64EncodeText(JSON.stringify(params)), "", timeoutMs)
+        result := lines.Length && lines[1] != "" ? JSON.parse(this.Base64DecodeText(lines[1])) : ""
+        return result is Map && result.Get("found", 0) ? result.Get("tabId", 0) + 0 : 0
+    }
+
+    ; 업무일지 창 안에서 입력 작업(job)을 실행한다. 반환: Map(ok, state, message, missing[], changes[], alerts[] ...)
+    static RunWorkLogJob(tabId, job, timeoutMs := 180000) {
+        params := Map("tabId", tabId, "job", job)
+        lines := this.Request("worklog.run", this.Base64EncodeText(JSON.stringify(params)), "", timeoutMs)
+        if !lines.Length || lines[1] = ""
+            throw Error("업무일지 입력 응답이 비어 있습니다.")
         return JSON.parse(this.Base64DecodeText(lines[1]))
     }
 

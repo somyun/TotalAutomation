@@ -13,7 +13,7 @@
 #Include %A_ScriptDir%\..\로그인관리.ahk
 
 ; 로그인관리.ahk가 참조하는 Main 쪽 함수·객체 대역
-global wv := 0, ConfigBinId := "", ConfigApiKey := ""
+global wv := 0, ConfigBinId := "", ConfigApiKey := "", MainGui := ""
 LogDebug(*) {
 }
 RestoreWindow(*) {

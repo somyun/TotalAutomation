@@ -53,6 +53,8 @@ if manifest.Has("content_scripts")
     for script in manifest["content_scripts"]
         for js in script.Get("js", [])
             referenced.Push(js)
+; background.js가 import하는 모듈
+referenced.Push("worklog-runner.js")
 for path in referenced
     Check(FileExist(DOCS_EXTENSION_DIR "\" StrReplace(path, "/", "\")), "referenced file " path)
 

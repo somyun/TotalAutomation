@@ -2342,7 +2342,9 @@ const workLogState = Vue.reactive({
         safe: true,
         driving: false,
         drink: false,
-        drinkCalibration: false
+        drinkCalibration: false,
+        // 꺼짐(기본): 입력 후 색 표시를 확인하고 사람이 저장. 켜짐: 확장이 저장까지 진행.
+        autoSave: (() => { try { return localStorage.getItem('worklog.autoSave') === '1'; } catch (e) { return false; } })()
     },
     safety: [
         { content: '', date: '', start: '', end: '' },
@@ -2417,6 +2419,9 @@ function initWorkLogApp() {
             },
             toggleDrink() {
                 toggleDrinkCalibration();
+            },
+            saveWorkLogAutoSave() {
+                try { localStorage.setItem('worklog.autoSave', workLogState.options.autoSave ? '1' : '0'); } catch (e) { }
             },
             workerNoteChanged(worker) {
                 if (worker.reason.trim() !== '' && worker.reason !== '일근') {
@@ -2647,7 +2652,8 @@ function startWorkLog() {
                 general: workLogState.options.general,
                 safe: workLogState.options.safe,
                 driving: workLogState.options.driving,
-                drink: workLogState.options.drink
+                drink: workLogState.options.drink,
+                autoSave: workLogState.options.autoSave
             },
             chkDrinkDetectorCalibration: workLogState.options.drinkCalibration,
             safetyData,

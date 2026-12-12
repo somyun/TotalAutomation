@@ -244,6 +244,15 @@
                                     </label>
                                 </div>
 
+                                <!-- Save Mode: 끄면 입력 후 색 표시를 확인하고 사람이 직접 저장 -->
+                                <div class="option-group vertical-group">
+                                    <label class="checkbox-label" title="끄면 입력 후 업무일지 창의 색 표시를 확인하고 직접 저장합니다">
+                                        <input type="checkbox" id="chk-auto-save" v-model="work.options.autoSave"
+                                            @change="saveWorkLogAutoSave">
+                                        <span>저장까지 자동</span>
+                                    </label>
+                                </div>
+
                                 <!-- Drink Check -->
                                 <div class="option-group vertical-group">
                                     <label class="checkbox-label">

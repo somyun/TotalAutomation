@@ -54,6 +54,7 @@ SetTitleMatchMode 2
 #Include "승인정보조회.ahk"
 #Include "철도운행협의서조회.ahk"
 #Include "차량일지.ahk"
+#Include "Lib\WorkLogForm.ahk"
 #Include "업무일지.ahk"
 #Include "ERP점검.ahk"
 #Include "설정관리.ahk"
@@ -383,20 +384,75 @@ RestoreWindow(*) {
 OnMessage(0x8500, RestoreWindow)
 
 ; 2. 메인 창
-; 브라우저 통합연결 커넥터(Edge 확장)가 설치되어 있지 않으면 사용자 선택창보다 먼저 설치를 안내한다.
-if EdgeExtensionInstallNeeded() {
-    RunExtensionInstaller(OnStartupExtensionInstallerDone)
-} else {
-    ShowMainWindow()
-    ; 설치는 되어 있지만 연결이 끊긴 경우(업데이트·복구)는 창 표시 뒤에 확인한다.
-    SetTimer(CheckEdgeExtensionSetup, -3000)
+; 브라우저 통합연결 커넥터(Edge 확장) 연결을 사용자 선택(로그인) 화면보다 먼저 확인한다.
+; 미설치면 설치 창, 설치되어 있지만 연결이 안 되면(업데이트·끊김) 연결 복구 창을 띄우고,
+; 연결이 확인된 뒤에만 메인 창을 띄운다. /offline 실행은 확인하지 않는다.
+StartupConnectorCheck()
+
+StartupConnectorCheck() {
+    global EdgeExtensionSetupAsked
+    for arg in A_Args {
+        if (arg = "/offline") {
+            ShowMainWindow()
+            return
+        }
+    }
+    updated := false
+    try updated := PrepareEdgeExtensionFiles()
+    catch as err
+        LogDebug("[Edge확장] 확장 파일 준비 실패: " DescribeError(err))
+    if EdgeExtensionInstallNeeded() {
+        RunExtensionInstaller(OnStartupExtensionInstallerDone)
+        return
+    }
+    if (!updated && StartupConnectorReady()) {
+        LogDebug("[Edge확장] 시작 시 연결 확인 완료")
+        ShowMainWindow()
+        return
+    }
+    EdgeExtensionSetupAsked := true
+    LogDebug("[Edge확장] 시작 시 연결 미확인 - 연결 복구 안내 | 파일교체=" updated)
+    RunExtensionInstaller(OnStartupExtensionInstallerDone, true)
 }
 
-; 시작 시 설치 창이 닫히면(설치 완료·닫기) 메인 창을 띄우고 앞으로 가져온다.
+; Edge를 깨워 커넥터 응답을 확인한다. 확인하는 동안 작은 안내 창을 띄운다.
+StartupConnectorReady() {
+    splash := Gui("+AlwaysOnTop -Caption +ToolWindow +Border")
+    splash.BackColor := "1F3A5F"
+    splash.SetFont("s10 cFFFFFF", "Malgun Gothic")
+    splash.Add("Text", "x18 y14 w260", "브라우저 통합연결 커넥터 확인 중…")
+    splash.Show("w296 h48 NA")
+    ready := false
+    try {
+        if EdgeBridge.EnsureRunning(8000) {
+            loop 3 {
+                if EdgeExtensionBridgeProbe(3000) {
+                    ready := true
+                    break
+                }
+                Sleep(500)
+            }
+        }
+    }
+    try splash.Destroy()
+    return ready
+}
+
+; 시작 시 설치·복구 창이 닫히면 연결을 다시 확인하고, 확인되면 메인 창을 띄운다.
 OnStartupExtensionInstallerDone(succeeded := false, *) {
     global EdgeExtensionSetupAsked
-    EdgeExtensionSetupAsked := true ; 같은 실행에서 설치 창을 다시 띄우지 않는다.
-    LogDebug("[Edge확장] 시작 설치 창 종료 | 완료=" (succeeded ? "Y" : "N"))
+    EdgeExtensionSetupAsked := true ; 같은 실행에서 메인 창 뒤 확인 창을 다시 띄우지 않는다.
+    ready := StartupConnectorReady()
+    LogDebug("[Edge확장] 시작 설치 창 종료 | 완료=" (succeeded ? "Y" : "N") " | 연결=" (ready ? "Y" : "N"))
+    if !ready {
+        answer := MsgBox("브라우저 통합연결 커넥터 연결이 확인되지 않았습니다.`n`n[다시 시도]: 연결 복구 창을 다시 엽니다.`n[취소]: 프로그램을 종료합니다.",
+            "커넥터 연결", "RetryCancel Icon! 262144")
+        if (answer = "Retry") {
+            RunExtensionInstaller(OnStartupExtensionInstallerDone, true)
+            return
+        }
+        ExitApp()
+    }
     ShowMainWindow()
     try WinActivate("ahk_id " MainGui.Hwnd)
 }
@@ -1182,7 +1238,7 @@ RunTaskAsync(taskName, msg) {
         if workLog.Run() {
             EndMacro()
             LogDebug("일지작성 완료")
-            MsgBox("일지작성이 완료되었습니다.", "알림", "Iconi 262144")
+            MsgBox(workLog.DoneMessage, "알림", "Iconi 262144")
         }
 
     }

@@ -177,7 +177,7 @@ class WebAutoLogin {
     ;       대체하고 상세 팝업(fn_detail_open)을 연 뒤 바로 분리합니다.
     ;       별도 프로필 브라우저를 띄우지 않으므로 사용자의 Edge 로그인 세션이 유지됩니다.
     ; ==============================================================================
-    static LaunchLogSession(user, mode := "mod", targetDate := "", skipPopup := false) {
+    static LaunchLogSession(user, mode := "mod", targetDate := "", skipPopup := false, returnTab := false) {
         launchTick := A_TickCount
         targetDate := this._ResolveWorkLogTargetDate(user, targetDate)
         LogDebug("[일지준비] LaunchLogSession 시작 | mode=" mode " | targetDate=" targetDate " | skipPopup=" skipPopup)
@@ -253,6 +253,17 @@ class WebAutoLogin {
             LogDebug("[오류] 업무일지 팝업 호출 실패 | state=" state " | detail=" detail " | error=" jsError)
             MsgBox("업무일지 상세창을 열지 못했습니다.`n(상태: " (state = "" ? "알 수 없음" : state) ")", "오류", "Iconx")
             return false
+        }
+
+        ; DOM 입력 경로: 확장이 openerTabId로 특정한 팝업 탭 번호를 그대로 돌려준다.
+        if returnTab {
+            popupTabId := result is Map ? result.Get("popupTabId", 0) + 0 : 0
+            if !popupTabId
+                popupTabId := EdgeBridge.FindWorkLog(this._FormatWorkLogDate(targetDate))
+            LogDebug("[일지팝업] 팝업 탭 확인 | mode=" mode " | tab=" popupTabId " | total=" (A_TickCount - launchTick) "ms")
+            if !popupTabId
+                MsgBox("업무일지 상세창을 찾지 못했습니다.", "오류", "Iconx")
+            return popupTabId
         }
 
         ; 업무일지 팝업의 UIA 객체를 최대 5초간 탐색
@@ -362,6 +373,54 @@ class WebAutoLogin {
     ; 설명: 업무일지 전 과정에서 사용할 근무 기준일을 yyyyMMdd로 정규화합니다.
     ;       호출자가 날짜를 생략하면 현재 사용자의 교대 컨텍스트로 계산합니다.
     ; ==============================================================================
+    ; ==============================================================================
+    ; [메서드] CanUseWorkLogDom / OpenWorkLogTab
+    ; 설명: 업무일지를 사용자 Edge 창 안에서 직접 입력(DOM)할 수 있는지 확인하고,
+    ;       기준일의 업무일지 창을 준비해 확장이 쓰는 탭 번호를 돌려줍니다(실패 시 0).
+    ;       조회는 이미 열린 같은 기준일 창이 있으면 그 창을 씁니다.
+    ; ==============================================================================
+    static CanUseWorkLogDom() {
+        user := ConfigManager.CurrentUser
+        if !user.Has("id") || !SessionManager.IsReady(user["id"])
+            return false
+        try {
+            ; Edge가 꺼져 있으면 창 없이 깨워 확장 연결을 확인한다.
+            EdgeBridge.EnsureRunning()
+            return EdgeBridge.IsSessionSharingReady()
+        } catch
+            return false
+    }
+
+    ; 기준일의 업무일지가 이미 등록되어 있으면 일지번호를, 없거나 확인하지 못하면 ""를 돌려준다.
+    static FindExistingWorkLog(targetDate := "") {
+        user := ConfigManager.CurrentUser
+        arbpl := user.Has("arbpl") ? Trim(String(user["arbpl"])) : ""
+        if (arbpl = "" || !user.Has("id"))
+            return ""
+        try {
+            headless := HeadlessAutomation(true, LogDebug)
+            return headless.GetTodayWorkLogNumber(user["id"], arbpl, this._ResolveWorkLogTargetDate(user, targetDate))
+        } catch as err {
+            LogDebug("[일지준비] 기존 일지 확인 실패(계속 진행): " err.Message)
+            return ""
+        }
+    }
+
+    static OpenWorkLogTab(taskType, targetDate := "") {
+        user := ConfigManager.CurrentUser
+        targetDate := this._ResolveWorkLogTargetDate(user, targetDate)
+        if (taskType == "WorkLog_View") {
+            existing := 0
+            try existing := EdgeBridge.FindWorkLog(this._FormatWorkLogDate(targetDate))
+            if existing {
+                LogDebug("[일지준비] 이미 열린 업무일지 창 사용 | tab=" existing)
+                return existing
+            }
+            return this.LaunchLogSession(user, "mod", targetDate, false, true)
+        }
+        return this.LaunchLogSession(user, "reg", targetDate, false, true)
+    }
+
     static _ResolveWorkLogTargetDate(user, targetDate := "") {
         normalizedDate := StrReplace(Trim(targetDate), "-", "")
         if RegExMatch(normalizedDate, "^\d{8}$")

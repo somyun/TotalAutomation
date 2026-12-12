@@ -5,7 +5,7 @@
 ; 조회도우미와 같은 폴더(%LOCALAPPDATA%\Humetro\DocsAuto\edge-extension)를 써서
 ; 같은 확장 ID와 Native Host를 공유한다. 설치 UI는 EdgeInstaller.ahk(조회도우미 install.ahk)를 쓴다.
 ; ==============================================================================
-global EDGE_EXTENSION_BUNDLED_VERSION := "0.4.0"
+global EDGE_EXTENSION_BUNDLED_VERSION := "0.6.0"
 global EdgeExtensionSetupAsked := false
 
 ; EdgeInstaller.ahk가 설치 후 확장이 최신인지 확인할 때 호출한다.
@@ -37,6 +37,7 @@ _InstallEdgeExtensionFiles() {
     ; manifest.json이 참조하는 파일이 하나라도 빠지면 Edge가 확장 전체를 로드하지 못하므로
     ; 확장 폴더에 파일을 추가하면 여기에도 추가한다.
     FileInstall("edge-extension\background.js", DOCS_EXTENSION_DIR "\background.js", 1)
+    FileInstall("edge-extension\worklog-runner.js", DOCS_EXTENSION_DIR "\worklog-runner.js", 1)
     FileInstall("edge-extension\app.html", DOCS_EXTENSION_DIR "\app.html", 1)
     FileInstall("edge-extension\app.css", DOCS_EXTENSION_DIR "\app.css", 1)
     FileInstall("edge-extension\app.js", DOCS_EXTENSION_DIR "\app.js", 1)
@@ -66,7 +67,7 @@ _InstallEdgeExtensionFiles() {
 }
 
 ; 시작 시 한 번: 확장 파일을 준비하고, Edge에 커넥터가 아예 설치되어 있지 않은지 확인한다.
-; 설치되어 있으면(연결 끊김·업데이트 필요 포함) false — 그 경우는 CheckEdgeExtensionSetup이 메인 창 뒤에 처리한다.
+; 설치되어 있으면(연결 끊김·업데이트 필요 포함) false — 그 경우는 Main.ahk의 StartupConnectorCheck가 연결 복구 창으로 처리한다.
 EdgeExtensionInstallNeeded() {
     try PrepareEdgeExtensionFiles()
     catch as err {

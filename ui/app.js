@@ -826,6 +826,8 @@ function handleLoginKey(e) {
     }
 }
 
+let lastLoginRequestAt = 0;
+
 function tryLogin() {
     if (!selectedUserId) {
         showNativeMsgBox('사용자를 선택해주세요.', '알림');
@@ -844,6 +846,13 @@ function tryLogin() {
         Vue.nextTick(() => document.getElementById('login-pw2')?.focus());
         return;
     }
+
+    // 2차 비밀번호 입력 완료 시 자동 로그인(checkAutoLogin)과 Enter 키가 겹치면
+    // tryLogin이 두 번 전송되어 포털 로그인 시도가 중복되고, 저장 비밀번호가 틀린 경우
+    // 오류 횟수가 두 배로 쌓여 포털 계정이 잠길 수 있다. 짧은 시간 내 재전송을 막는다.
+    const now = Date.now();
+    if (now - lastLoginRequestAt < 3000) return;
+    lastLoginRequestAt = now;
 
     sendMessageToAHK({ command: 'tryLogin', id: selectedUserId });
 }

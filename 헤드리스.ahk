@@ -15,6 +15,26 @@ class HeadlessAutomation {
         return HeadlessAutomation(true, logger)
     }
 
+    ; 파싱 실패 응답의 종류만 요약합니다. 본문에는 개인정보가 있을 수 있으므로
+    ; 길이, 형식(HTML/JSON/텍스트), HTML 제목만 기록합니다.
+    static DescribeResponse(text) {
+        text := String(text)
+        trimmed := Trim(text, " `t`r`n")
+        first := SubStr(trimmed, 1, 1)
+        if (trimmed = "")
+            kind := "빈 응답"
+        else if (first = "<")
+            kind := "HTML/XML"
+        else if (first = "{" || first = "[")
+            kind := "JSON 형태"
+        else
+            kind := "텍스트"
+        info := "응답 길이=" StrLen(text) ", 형식=" kind
+        if RegExMatch(trimmed, "is)<title[^>]*>\s*(.*?)\s*</title>", &m)
+            info .= ", title=" SubStr(RegExReplace(m[1], "\s+", " "), 1, 60)
+        return info
+    }
+
     _Log(msg) {
         if (this.logFunc)
             this.logFunc.Call(msg)
@@ -77,7 +97,7 @@ class HeadlessAutomation {
                         }
                     }
                 } catch as e {
-                    this._Log("일지번호 파싱 중 오류: " e.Message)
+                    this._Log("일지번호 파싱 중 오류: " e.Message " | " HeadlessAutomation.DescribeResponse(responseText))
                 }
             }
 
@@ -215,7 +235,7 @@ class HeadlessAutomation {
                 this._Log("응답 구조 상이함: ZPM_RFC_REPORT_ZTPM1017_LIST 없음")
             }
         } catch as e {
-            this._Log("JSON 파싱 오류: " e.Message)
+            this._Log("JSON 파싱 오류(근무자): " e.Message " | " HeadlessAutomation.DescribeResponse(responseText))
         }
 
         return workerRecords
@@ -266,7 +286,7 @@ class HeadlessAutomation {
                 }
             }
         } catch as e {
-            this._Log("JSON 파싱 오류: " e.Message)
+            this._Log("JSON 파싱 오류(오더): " e.Message " | " HeadlessAutomation.DescribeResponse(responseText))
         }
 
         return aufnrList
@@ -363,7 +383,7 @@ class HeadlessAutomation {
             }
             this._Log("근태 조회 완료: " result.Length "명")
         } catch as e {
-            this._Log("근태 파싱 오류: " e.Message)
+            this._Log("근태 파싱 오류: " e.Message " | " HeadlessAutomation.DescribeResponse(responseText))
             throw e
         }
 

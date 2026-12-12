@@ -7,6 +7,9 @@ class SessionManager {
     static CurrentUser := 0
     static ReadyCallbacks := []
     static ErrorCallbacks := []
+    ; 마지막으로 포털 인증에 실패한 자격정보(메모리에만 보관). 같은 비밀번호로 자동 재시도하면
+    ; 포털 오류 횟수(5회 잠금)만 늘어나므로, 비밀번호가 바뀌기 전까지 재시도를 막는다.
+    static AuthFailure := 0
 
     static AcquireAsync(user, onReady := 0, onError := 0) {
         if IsObject(onReady)
@@ -22,6 +25,12 @@ class SessionManager {
         }
         if !user.Has("webPW") || user["webPW"] = "" || !user.Has("pw2") || user["pw2"] = "" {
             this.Fail("통합 비밀번호 또는 2차 비밀번호가 등록되지 않았습니다.")
+            return false
+        }
+        if this._IsBlockedCredential(user) {
+            LogDebug("인증 실패 이력이 있는 동일 비밀번호라 포털 로그인을 시도하지 않음. ID: " user["id"])
+            this.Fail("AUTH_BLOCKED: 저장된 통합 비밀번호가 포털과 일치하지 않아 로그인을 중단했습니다. "
+                . "계정 잠금을 막기 위해 같은 비밀번호로는 다시 시도하지 않습니다. 설정에서 비밀번호를 수정해 주세요.")
             return false
         }
 
@@ -271,15 +280,38 @@ class SessionManager {
             || InStr(message, "HTTP 오류 403")
     }
 
+    ; 포털이 비밀번호 불일치·잠금으로 거부한 응답인지 판별한다(네트워크 오류 등은 제외).
+    static IsAuthRejected(message) {
+        return InStr(message, "PORTAL_LOCKED:") = 1
+            || InStr(message, "포털 1차 사용자 확인에 실패")
+            || InStr(message, "포털 1차 비밀번호가 일치하지 않습니다")
+            || InStr(message, "포털 1차 비밀번호 확인에 실패")
+            || InStr(message, "포털 2차 비밀번호 확인에 실패")
+    }
+
+    static _IsBlockedCredential(user) {
+        failure := this.AuthFailure
+        return IsObject(failure)
+            && failure.Id = user["id"]
+            && failure.WebPW == user["webPW"]
+            && failure.PW2 == user["pw2"]
+    }
+
     static Fail(message) {
         this.Session := 0
         this.State := "error"
         LogDebug("통합 세션 오류: " message)
+        if this.IsAuthRejected(message) && IsObject(this.CurrentUser)
+            && this.CurrentUser.Has("id") && this.CurrentUser.Has("webPW") && this.CurrentUser.Has("pw2") {
+            this.AuthFailure := {Id: this.CurrentUser["id"], WebPW: this.CurrentUser["webPW"], PW2: this.CurrentUser["pw2"]}
+        }
         BackgroundProcessManager.SendInput("SESSION_SAVED")
-        displayMessage := RegExReplace(message, "^(PASSWORD_CHANGE_REQUIRED|PORTAL_LOCKED):\s*")
+        displayMessage := RegExReplace(message, "^(PASSWORD_CHANGE_REQUIRED|PORTAL_LOCKED|AUTH_BLOCKED):\s*")
         this.NotifyState("error", displayMessage)
         if (InStr(message, "PASSWORD_CHANGE_REQUIRED:") = 1)
             SetTimer(ObjBindMethod(this, "PromptPasswordChange", displayMessage), -100)
+        else if this.IsAuthRejected(message) || InStr(message, "AUTH_BLOCKED:") = 1
+            SetTimer(ObjBindMethod(this, "PromptAuthFailure", displayMessage), -100)
 
         callbacks := this.ErrorCallbacks
         this.ReadyCallbacks := []
@@ -312,6 +344,20 @@ class SessionManager {
         catch as err
             LogDebug("통합포털 로그인 페이지 열기 실패: " err.Message)
         OnExitApp()
+    }
+
+    ; 상단 상태 표시는 3초 뒤 사라지므로, 비밀번호 불일치·잠금은 확인 창으로 한 번 더 알린다.
+    ; 사용자가 원인을 모른 채 재로그인을 반복해 포털 계정이 잠기는 것을 막기 위함이다.
+    static PromptAuthFailure(detail) {
+        static showing := false
+        if showing
+            return
+        showing := true
+        try MsgBox(detail
+            . "`n`n통합포털에서 비밀번호를 변경했다면 설정에서 통합 비밀번호를 새 비밀번호로 수정해 주세요."
+            . "`n비밀번호를 5회 이상 틀리면 통합포털 로그인이 잠깁니다.",
+            "통합 로그인 실패", "Icon! 0x40000")
+        showing := false
     }
 
     static NotifyState(state, message := "") {

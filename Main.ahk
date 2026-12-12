@@ -310,6 +310,44 @@ UnzipFile(zipPath, destDir) {
     }
 }
 
+; ==============================================================================
+; 예외 진단 로그
+; 매크로 진행 단계를 기록해 두고, 처리되지 않은 예외가 발생하면 단계와 위치를
+; debug_main.txt에 남긴다. err.Extra에는 입력값이 들어갈 수 있으므로 기록하지 않는다.
+; ==============================================================================
+global MacroStep := ""
+
+SetMacroStep(step) {
+    global MacroStep
+    MacroStep := step
+    if (step != "")
+        LogDebug("[단계] " step)
+}
+
+DescribeError(err) {
+    if !IsObject(err)
+        return String(err)
+    message := err.HasProp("Message") ? err.Message : ""
+    what := err.HasProp("What") ? err.What : ""
+    line := err.HasProp("Line") ? err.Line : ""
+    file := ""
+    if err.HasProp("File") {
+        SplitPath(err.File, &file)
+    }
+    return Type(err) ": " message " | what=" what " | " file ":" line
+}
+
+LogUnhandledError(err, mode) {
+    global MacroStep
+    try {
+        LogDebug("[예외] " DescribeError(err) (MacroStep != "" ? " | step=" MacroStep : "") " | mode=" mode)
+        if IsObject(err) && err.HasProp("Stack") && err.Stack != ""
+            LogDebug("[예외 스택] " StrReplace(Trim(err.Stack, "`r`n "), "`n", " <- "))
+    }
+    return 0 ; 기본 오류 대화상자 동작은 유지한다.
+}
+OnError(LogUnhandledError)
+
 LogDebug("========== Main.ahk 시작 ==========")
 
 ; ==============================================================================
@@ -500,6 +538,16 @@ OnWebMessage(sender, args) {
     }
     else if (command == "tryLogin") { ; 로그인 처리
         uid := msg.Has("id") ? msg["id"] : ""
+
+        ; 같은 사용자의 로그인 요청이 짧은 간격으로 중복 수신되면(자동 로그인 + Enter)
+        ; 포털 로그인 시도가 두 번 나가 비밀번호 오류 횟수가 두 배로 쌓인다. 두 번째 요청은 무시한다.
+        static lastTryLoginUid := "", lastTryLoginTick := 0
+        if (uid != "" && uid = lastTryLoginUid && A_TickCount - lastTryLoginTick < 3000) {
+            LogDebug("중복 로그인 요청 무시. ID: " uid)
+            return
+        }
+        lastTryLoginUid := uid
+        lastTryLoginTick := A_TickCount
 
         ConfigManager.Set("appSettings.lastUser", uid)
 
@@ -763,9 +811,12 @@ OnWebMessage(sender, args) {
 
             ; [Headless] 실제 브라우저 연결 (Attach Mode)
             LogDebug("Headless 연결 시도 (Attach Mode)...")
+            arbpl := GetCurrentUserArbpl()
+            if (arbpl = "")
+                throw Error("현재 사용자의 작업장 코드(arbpl)가 없어 오더 목록을 조회하지 않습니다.")
             headless := HeadlessAutomation(true, LogDebug)
-            orders := headless.GetOrderList(5129)
-            LogDebug("ERP 주문 목록 조회 완료. 개수: " orders.Length)
+            orders := headless.GetOrderList(arbpl)
+            LogDebug("ERP 주문 목록 조회 완료. 작업장: " arbpl " | 개수: " orders.Length)
 
             ; 결과 전송
             payload := Map("type", "updateERPOrderList", "orders", orders)
@@ -779,8 +830,13 @@ OnWebMessage(sender, args) {
     ; --- 7-2. 작업자 명단 불러오기 (Headless) ---
     else if (command == "importWorkers") {
         LogDebug("작업자 명단 불러오기 요청 수신")
-        arbpl := msg.Has("arbpl") ? msg["arbpl"] : "5129"
-        ImportWorkersAndNotify(arbpl)
+        arbpl := msg.Has("arbpl") && msg["arbpl"] != "" ? msg["arbpl"] : GetCurrentUserArbpl()
+        if (arbpl = "") {
+            LogDebug("[작업자] 작업장 코드(arbpl)가 없어 명단 불러오기를 건너뜀")
+            MsgBox("작업장 코드가 설정되지 않았습니다.`n설정에서 분소 코드를 확인해 주세요.", "알림", "Icon!")
+        } else {
+            ImportWorkersAndNotify(arbpl)
+        }
     }
     ; --- 7-3. 작업장소 불러오기 (네이티브 SAP RFC, 조회 전용) ---
     else if (command == "searchMaterialLocations") {
@@ -1341,16 +1397,42 @@ CheckAutoExit() {
 ; ------------------------------------------------------------------------------
 ; 주기적 ERP 주문 갱신 (세션 유지 목적)
 ; ------------------------------------------------------------------------------
+; 현재 로그인 사용자의 작업장(분소) 코드. 없으면 빈 문자열(특정 분소 코드로 대체하지 않는다).
+GetCurrentUserArbpl() {
+    user := ConfigManager.CurrentUser
+    if IsObject(user) && user.Has("arbpl")
+        return Trim(String(user["arbpl"]))
+    return ""
+}
+
 AutoRefreshERPOrder() {
     global wv
     LogDebug("[AutoRefresh] ERP 주문 주기적 갱신 시작 (세션 연장)")
     try {
-        SessionManager.ValidateMis()
+        try {
+            SessionManager.ValidateMis()
+        } catch as misErr {
+            ; MIS(XPlatform) 세션만 먼저 끊겨 "통합 로그인" 응답이 오는 경우가 매시간 반복되었다.
+            ; 포털 세션은 살아 있으므로 포털 재로그인 없이 MIS SSO만 다시 준비한다.
+            if !InStr(misErr.Message, "MIS 통합 SSO 초기화")
+                throw misErr
+            LogDebug("[AutoRefresh] MIS 세션 만료 감지: 포털 재로그인 없이 MIS SSO 재초기화 시도")
+            if !SessionManager.IsReady()
+                throw misErr
+            SessionAuthenticator.PrepareMisSession(SessionManager.Session, SessionManager.Session.EmployeeId)
+            SessionManager.Save()
+            LogDebug("[AutoRefresh] MIS SSO 재초기화 성공")
+        }
         ERP점검.RefreshStatusForToday()
 
+        arbpl := GetCurrentUserArbpl()
+        if (arbpl = "") {
+            LogDebug("[AutoRefresh] 작업장 코드(arbpl)가 없어 오더 목록 조회를 건너뜀")
+            return
+        }
         headless := HeadlessAutomation(true, LogDebug)
-        orders := headless.GetOrderList(5129)
-        LogDebug("[AutoRefresh] ERP 주문 목록 조회 완료. 개수: " orders.Length)
+        orders := headless.GetOrderList(arbpl)
+        LogDebug("[AutoRefresh] ERP 주문 목록 조회 완료. 작업장: " arbpl " | 개수: " orders.Length)
 
         if (wv) {
             payload := Map("type", "updateERPOrderList", "orders", orders)

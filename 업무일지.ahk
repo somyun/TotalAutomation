@@ -445,54 +445,68 @@ class RunWorkLog {
         this.targetDate := workContext["date"]
 
         LogDebug("[일지준비] RunWorkLog.Run 시작 | targetDate=" this.targetDate " | shift=" workContext["shiftName"] " | create=" this.data["chkCreate"] " | general=" this.data["chkGeneralWork"] " | safety=" this.data["chkSafety"] " | driving=" this.data["chkDriving"])
+        ; 각 영역은 _RunSection으로 감싸 UIA 요소를 찾지 못하는 등의 예외가 발생해도
+        ; 런타임 오류 창 대신 실패 단계와 원인을 로그에 남기고 매크로를 정리합니다.
         ; 1. 일지 생성
         if this.data["chkCreate"] {
-            if this.EnsureReady("WorkLog_Create")
-                this.CreateLog()
-            else {
-                LogDebug("[오류] 일지 생성 준비 실패 | WebAutoLogin.EnsureReady 반환=false")
-                MsgBox("일지 생성 준비에 실패하였습니다.", "알림", "Iconx")
-                StopMacro()
+            if !this._RunSection("일지 생성", "WorkLog_Create", ObjBindMethod(this, "CreateLog"))
                 return false
-            }
         }
 
         ; 2. 일반 업무
         if this.data["chkGeneralWork"] {
-            if this.cUIA or this.EnsureReady("WorkLog_View")
-                this.GeneralWork()
-            else {
-                LogDebug("[오류] 일지 조회 준비 실패 (일반업무) | cUIA 없음, WebAutoLogin.EnsureReady 반환=false")
-                MsgBox("일지 조회 준비에 실패하였습니다.", "알림", "Iconx")
-                StopMacro()
+            if !this._RunSection("일반업무", "WorkLog_View", ObjBindMethod(this, "GeneralWork"))
                 return false
-            }
         }
 
         ; 3. 안전 관리
         if this.data["chkSafety"] {
-            if this.cUIA or this.EnsureReady("WorkLog_View")
-                this.SafeManage()
-            else {
-                LogDebug("[오류] 일지 조회 준비 실패 (안전관리) | cUIA 없음, WebAutoLogin.EnsureReady 반환=false")
-                MsgBox("일지 조회 준비에 실패하였습니다.", "알림", "Iconx")
-                StopMacro()
+            if !this._RunSection("안전관리", "WorkLog_View", ObjBindMethod(this, "SafeManage"))
                 return false
-            }
         }
 
         ; 4. 운전 적합성
         if this.data["chkDriving"] {
-            if this.cUIA or this.EnsureReady("WorkLog_View")
-                this.DrivingCheck()
-            else {
-                LogDebug("[오류] 일지 조회 준비 실패 (운전적합성) | cUIA 없음, WebAutoLogin.EnsureReady 반환=false")
-                MsgBox("일지 조회 준비에 실패하였습니다.", "알림", "Iconx")
-                StopMacro()
+            if !this._RunSection("운전적합성", "WorkLog_View", ObjBindMethod(this, "DrivingCheck"))
                 return false
-            }
         }
 
+        SetMacroStep("")
+        return true
+    }
+
+    ; 영역 하나를 준비(브라우저/팝업 연결)한 뒤 실행합니다.
+    ; 생성은 항상 새로 준비하고, 조회 영역은 이미 연결된 팝업이 있으면 재사용합니다(기존 동작 유지).
+    ; 준비 실패와 실행 중 예외 모두 안내 후 StopMacro로 정리하고 false를 반환합니다.
+    _RunSection(sectionName, readyType, sectionFunc) {
+        SetMacroStep(sectionName " 준비")
+        try {
+            ready := (readyType = "WorkLog_View" && this.cUIA) ? true : this.EnsureReady(readyType)
+        } catch as err {
+            LogDebug("[오류] 업무일지 '" sectionName "' 준비 중 예외 | " DescribeError(err))
+            ready := false
+        }
+        if !ready {
+            LogDebug("[오류] 업무일지 '" sectionName "' 준비 실패 | readyType=" readyType)
+            MsgBox("업무일지 " sectionName " 준비에 실패하였습니다.", "알림", "Iconx")
+            SetMacroStep("")
+            StopMacro()
+            return false
+        }
+
+        SetMacroStep(sectionName)
+        try {
+            sectionFunc.Call()
+        } catch as err {
+            failedStep := MacroStep
+            LogDebug("[오류] 업무일지 '" sectionName "' 실행 실패 | step=" failedStep " | " DescribeError(err))
+            MsgBox("업무일지 " sectionName " 입력 중 오류가 발생하여 매크로를 중단합니다.`n`n"
+                . "단계: " failedStep "`n원인: " err.Message "`n`n"
+                . "통합포털 화면 구성이 바뀌었거나 화면이 아직 로딩 중일 수 있습니다.", "업무일지 오류", "Iconx")
+            SetMacroStep("")
+            StopMacro()
+            return false
+        }
         return true
     }
 
@@ -519,6 +533,7 @@ class RunWorkLog {
         nightChecker := this.workers.nightChecker ? this.workers.nightChecker : InputBox("야간 승인자 성함")
 
         ;일근/교대 선택
+        SetMacroStep("일지 생성 > 일근/교대 선택")
         comboBox := this.cUIA.WaitElement({ AutomationId: "I_GYELJAE" }, 3000)
         comboBox.expand()
         Sleep 50
@@ -527,6 +542,7 @@ class RunWorkLog {
         comboBox.collapse()
 
         ;검토자
+        SetMacroStep("일지 생성 > 주간 검토자·승인자 지정")
         주간 := this.cUIA.WaitElement({ AutomationId: "pernrView1" }, 3000)
         if 주간.WaitElement({ AutomationId: "I_PERNR12_TEXT" }).value != this.workers.firstWorker {
             주간.WaitElement({ Type: "Image", Name: "검토자" }).Invoke()
@@ -541,6 +557,7 @@ class RunWorkLog {
         }
 
         ;야간
+        SetMacroStep("일지 생성 > 야간 작성자·검토자·승인자 지정")
         야간 := this.cUIA.WaitElement({ AutomationId: "pernrView2" })
         ;작성자
         WinWaitActive(this.cUIA.browserID)
@@ -560,6 +577,7 @@ class RunWorkLog {
         }
 
         if MsgBox("기본정보저장을 하시겠습니까?", , "Y/N icon?") == "Yes" {
+            SetMacroStep("일지 생성 > 기본정보저장")
             this.cUIA.FindElement({ LocalizedType: "링크", Name: "기본정보저장" }).Invoke()
             sleep 1000
 
@@ -602,11 +620,13 @@ class RunWorkLog {
             safeEduContent := fallbackContents[A_WDay]
         }
 
+        SetMacroStep("일반업무 > 메뉴 진입")
         menuClick(this.cUIA, "일반업무")							;메뉴진입
 
         ;주간
         if InStr(this.workers.schedule, "주간") {
             ;인수인계
+            SetMacroStep("일반업무 > 주간 인수인계")
             table := this.cUIA.WaitElement({ AutomationId: "tb1" }, 2000)
             Sleep 250
             table.FindElement({ AutomationId: "I_INGYEP" }).value := this.workers.firstworker
@@ -614,6 +634,7 @@ class RunWorkLog {
             table.FindElement({ AutomationId: "I_ITEXT" }).value := "특이사항 없음."
 
             ;일반업무
+            SetMacroStep("일반업무 > 주간 일반업무 프리셋 입력")
             if (presetCount > 0) {
                 loop presetCount - 1 { ;프리셋 항목 수 - 1 개 만큼 '추가' 클릭
                     this.cUIA.FindElement({ AutomationId: "btnAdd10" }).Invoke()
@@ -658,6 +679,7 @@ class RunWorkLog {
             }
 
             ;안전의날(매주금요일)/안전점검의날(매월4일)
+            SetMacroStep("일반업무 > 점검표 불러오기")
             if A_DD == 4 or A_DDD == "금" {
                 this.cUIA.FindElement({ AutomationId: "btnOpen_05" }).Invoke()
             }
@@ -666,12 +688,14 @@ class RunWorkLog {
             this.cUIA.FindElement({ AutomationId: "btnOpen_11" }).Invoke()	;작업 전 업무적합성 검사
 
             ;교육사항
+            SetMacroStep("일반업무 > 교육사항 행 찾기")
             table := this.cUIA.FindElement({ AutomationId: "tb7" })
             n := 1
             row := table.Findall({ LocalizedType: "행" })[n + 1]
         }
         else {
             ;인수인계
+            SetMacroStep("일반업무 > 야간 인수인계")
             table := this.cUIA.WaitElement({ AutomationId: "tb1" }, 2000)
             Sleep 250
             try
@@ -685,6 +709,7 @@ class RunWorkLog {
             table.FindAll({ AutomationId: "I_ITEXT" })[2].value := "특이사항 없음."
 
             ;일반업무
+            SetMacroStep("일반업무 > 야간 일반업무 프리셋 입력")
             if (presetCount > 0) {
                 loop presetCount { ;프리셋 항목 수 만큼 '추가' 클릭
                     this.cUIA.FindElement({ AutomationId: "btnAdd10" }).Invoke()
@@ -738,6 +763,7 @@ class RunWorkLog {
             }
 
             ;교육사항
+            SetMacroStep("일반업무 > 교육사항 행 추가")
             this.cUIA.FindElement({ AutomationId: "btnAdd7" }).Invoke()
             sleep 250
             rows := this.cUIA.FindElement({ AutomationId: "tb7" }).Findall({ LocalizedType: "행" })
@@ -746,6 +772,7 @@ class RunWorkLog {
         }
 
         ;작업 전 교육 내용
+        SetMacroStep("일반업무 > 작업 전 교육 내용 입력")
         row.WaitElement({ AutomationId: "I_EDUCASE", mm: 1 }, 50).value := "작업 전 안전교육"
         row.WaitElement({ AutomationId: "I_EDUDAY", mm: 1 }, 50).value := FormatTime(, "yyyy-MM-dd")
         row.WaitElement({ AutomationId: "I_EDUSARAM", mm: 1 }, 50).value := this.workers.tutor
@@ -771,6 +798,7 @@ class RunWorkLog {
             ;Sleep 250
 
             ;교정 여부
+            SetMacroStep("일반업무 > 기타사항 음주검사 입력")
             chkCalib := this.data.Has("chkDrinkDetectorCalibration") ? this.data["chkDrinkDetectorCalibration"] : false
             drinkDetector := chkCalib ? "음주육안검사" : "음주감지기"
 
@@ -786,6 +814,7 @@ class RunWorkLog {
         }
 
         ;저장
+        SetMacroStep("일반업무 > 저장")
         this.cUIA.FindElement({ AutomationId: "btnSave" }).Invoke()
         this.cUIA.WaitElement({ LocalizedType: "단추", Name: "확인" }, 3000).Invoke()
         this.cUIA.WaitElement({ LocalizedType: "단추", Name: "확인" }, 3000).Invoke()
@@ -799,6 +828,7 @@ class RunWorkLog {
         if (safetyList.Length == 0)
             return
 
+        SetMacroStep("안전관리 > 메뉴 진입")
         menuClick(this.cUIA, "안전관리")							;메뉴진입
 
         ; 안전관리 탭 ID가 tb1, tb2, tb3, tb4임.
@@ -824,6 +854,7 @@ class RunWorkLog {
                 count := 3				;저녁
 
             ; 해당 시간대 테이블 찾기
+            SetMacroStep("안전관리 > " idx "번째 작업 입력(시간대 tb" count ")")
             table := this.cUIA.WaitElement({ AutomationId: "tb" count }, 2000)
 
             ;작업내용
@@ -853,6 +884,7 @@ class RunWorkLog {
 
             ;일상점검 시 (새벽시간대 제외)
             if count != 4 {
+                SetMacroStep("안전관리 > " idx "번째 일상점검 N/A 지정")
                 rows := this.cUIA.WaitElement({ AutomationId: "tbs" count }, 2000).Findall({ LocalizedType: "행" })
                 ; (6,9,10,11행은 N/A)
                 NA := [6, 9, 10, 11]
@@ -874,6 +906,7 @@ class RunWorkLog {
             }
         }
 
+        SetMacroStep("안전관리 > 저장")
         this.cUIA.FindElement({ AutomationId: "btnSave" }).Invoke()
         this.cUIA.WaitElement({ LocalizedType: "단추", Name: "확인" }, 3000).Invoke()
 
@@ -887,7 +920,9 @@ class RunWorkLog {
         drivers := this.workers.drivers
 
         thisID := WinExist("A")
+        SetMacroStep("운전적합성 > 메뉴 진입")
         menuClick(this.cUIA, "운전적합성 점검표")			;메뉴진입
+        SetMacroStep("운전적합성 > 피검사자·검사자 지정")
 
         ; 로컬 함수 정의 (thisID 사용 불가하므로 직접 호출)
         ; elementFuncScript는 외부 함수이므로 그대로 사용 가능하나 thisID 참조 주의
@@ -919,6 +954,7 @@ class RunWorkLog {
 
         loop drivers.Length {
             n := A_Index
+            SetMacroStep("운전적합성 > " n "번째 운전자 점검 입력")
             ;날짜
             this.cUIA.WaitElement({ AutomationId: "I_ZCHECK_DAY" n }, 100).value := FormatTime(, "yyyy-MM-dd")
             ;시간
@@ -936,6 +972,7 @@ class RunWorkLog {
         Sleep 250
 
         ;저장
+        SetMacroStep("운전적합성 > 저장")
         this.cUIA.FindElement({ AutomationId: "btnSave" }).Invoke()
         this.cUIA.WaitElement({ LocalizedType: "단추", Name: "확인" }, 3000).Invoke()
     }

@@ -206,14 +206,57 @@ class ShortcutActions {
 
     ; 공통: 브라우저 실행 및 쿠키 주입 후 이동
 
-    ; Win + Z : 자동 로그인 (일반 모드)
+    ; Win + Z : 통합포털 열기
+    ; 앱이 로그인할 때 Edge 확장과 세션을 공유하므로, Edge에 그 세션을 맞춘 뒤 포털을 연다(입력 자동화 없음).
+    ; 확장 연결이 없거나 세션을 맞추지 못한 경우에만 예전 화면 입력(UIA) 로그인을 쓴다.
     static AutoLoginAction(*) {
         user := ConfigManager.CurrentUser
-        if (!user || user["id"] == "") {
+        if (!user || !user.Has("id") || user["id"] == "") {
             MsgBox "로그인된 사용자가 없습니다."
             return
         }
-        if (!user || user["webPW"] == "") {
+        if ShortcutActions._OpenPortalWithSharedSession(user)
+            return
+        ShortcutActions._LegacyAutoLogin(user)
+    }
+
+    static _OpenPortalWithSharedSession(user) {
+        static portalUrl := "https://btcep.humetro.busan.kr/portal/"
+        tick := A_TickCount
+        try {
+            if !EdgeBridge.EnsureRunning() || !EdgeBridge.IsSessionSharingReady()
+                return false
+            loggedIn := EdgeBridge.Status()["portal"]
+            if (!loggedIn && SessionManager.IsReady(user["id"])
+                && SessionManager.HasCookieForUrl(portalUrl, "JSESSIONID")) {
+                count := EdgeBridge.ImportCookies(SessionManager.Session, "i)(^|\.)humetro\.busan\.kr$")
+                LogDebug("[포털열기] 앱 세션 쿠키를 Edge에 반영 | count=" count)
+                loggedIn := EdgeBridge.Status()["portal"]
+            }
+            if !loggedIn {
+                LogDebug("[포털열기] Edge 포털 세션 없음 → 화면 입력 로그인으로 전환")
+                return false
+            }
+            command := '"' EdgeBridge.FindEdgeExecutable() '"'
+            profile := EdgeBridge.FindLastUsedProfile()
+            if (profile != "")
+                command .= ' --profile-directory="' profile '"'
+            Run(command ' ' portalUrl, , "Max")
+            if hwnd := WinWait(":: 부산교통공사 ahk_exe msedge.exe", , 10) {
+                WinActivate("ahk_id " hwnd)
+                try WinMaximize("ahk_id " hwnd)
+            }
+            LogDebug("[포털열기] 공유 세션으로 포털 열기 | elapsed=" (A_TickCount - tick) "ms")
+            return true
+        } catch as e {
+            LogDebug("[포털열기] 공유 세션 경로 실패(화면 입력 로그인으로 전환): " e.Message)
+            return false
+        }
+    }
+
+    ; 예전 방식: Edge를 열고 로그인 화면에 아이디·비밀번호를 화면 입력(UIA)한다.
+    static _LegacyAutoLogin(user) {
+        if (!user.Has("webPW") || user["webPW"] == "") {
             MsgBox "통합비번이 등록되어있지 않습니다."
             return
         }
@@ -304,8 +347,25 @@ class ShortcutActions {
     }
 
     ; Win + Alt + Z : 현재 근무 기준일의 업무일지 열기
+    ; 확장이 업무일지 목록·상세창을 직접 연다(이미 열린 같은 기준일 상세창이 있으면 그 창을 앞으로).
+    ; 확장 연결이 없을 때만 예전 경로(창 화면 탐색, UIA)를 쓴다.
     static OpenLogAction(*) {
-        WebAutoLogin.EnsureReady("WorkLog_View")
+        if !WebAutoLogin.CanUseWorkLogDom() {
+            LogDebug("[일지열기] 확장 연결 없음 → 예전 경로")
+            WebAutoLogin.EnsureReady("WorkLog_View")
+            return
+        }
+        WorkLogProgress.Show("업무일지 창 여는 중")
+        try {
+            tabId := WebAutoLogin.OpenWorkLogTab("WorkLog_View")
+            LogDebug("[일지열기] 단축키 업무일지 열기 | tab=" tabId)
+        } catch as e {
+            LogDebug("[일지열기] 실패: " e.Message)
+            WorkLogProgress.Close()
+            MsgBox("업무일지 창을 열지 못했습니다.`n" e.Message, "오류", "Iconx 262144")
+        } finally {
+            WorkLogProgress.Close()
+        }
     }
 
     ; Win + Alt + A : 웹 -> 엑셀

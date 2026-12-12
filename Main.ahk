@@ -73,14 +73,14 @@ global InstallerBridgeProbe := EdgeExtensionBridgeProbe
 ; ==============================================================================
 ; 컴파일러 지시문
 ; ==============================================================================
-;@Ahk2Exe-SetVersion 3.6.4.0
-;@Ahk2Exe-SetProductVersion v3.6.4
+;@Ahk2Exe-SetVersion 3.7.0.0
+;@Ahk2Exe-SetProductVersion v3.7.0
 ;@Ahk2Exe-SetDescription 통합자동화
 ; ==============================================================================
 ; ==============================================================================
 ; 초기화
 ; ==============================================================================
-global AppVersion := "v3.6.4"
+global AppVersion := "v3.7.0"
 global wvc := ""
 global wv := ""
 global MainGui := ""
@@ -1238,7 +1238,9 @@ RunTaskAsync(taskName, msg) {
         if workLog.Run() {
             EndMacro()
             LogDebug("일지작성 완료")
+            workLog.FocusPopup()
             MsgBox(workLog.DoneMessage, "알림", "Iconi 262144")
+            workLog.FocusPopup()
         }
 
     }

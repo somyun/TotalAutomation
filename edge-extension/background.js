@@ -133,6 +133,10 @@ async function handleAhkBridgeRequest(message) {
     }
     return base64Utf8(JSON.stringify(await openWorkLogWindow(params)));
   }
+  if (action === "worklog.focus") {
+    const [tabText, token] = String(message.indexes || "").split(":");
+    return String(await focusWorkLogPopup(Number(tabText) || 0, String(token || "")));
+  }
   if (action === "worklog.find" || action === "worklog.run") {
     let params;
     try {
@@ -234,8 +238,6 @@ async function openWorkLogWindow(params) {
     tab = created.tabs[0];
   }
 
-  const popupTabIds = [];
-  const onPopupCreated = (created) => { if (created.openerTabId === tab.id) popupTabIds.push(created.id); };
   const onCommitted = (details) => {
     if (details.tabId !== tab.id || !fakeBody || !/^https?:/i.test(details.url || "")) return;
     chrome.scripting.executeScript({
@@ -255,30 +257,175 @@ async function openWorkLogWindow(params) {
   };
 
   chrome.webNavigation.onCommitted.addListener(onCommitted);
-  chrome.tabs.onCreated.addListener(onPopupCreated);
   try {
     await chrome.tabs.update(tab.id, { url: listUrl });
     let fulfilled = false;
     if (fakeBody) fulfilled = await waitUntil(fulfilledInTab, 15000);
     if (skipPopup) return { state: "list_ready", fulfilled, tabId: tab.id };
 
-    // 상세 팝업은 창 제목 대신 이 목록 탭이 연 탭(openerTabId)으로 특정한다.
-    let trace = await invokePopupInTab(tab.id, mode, iljino);
-    let popupTabId = 0;
-    if (trace.state === "popup_invoked") {
-      if (!await waitUntil(() => popupTabIds.length > 0, 3000) && await allowPortalPopups()) {
-        // 팝업 차단으로 열리지 않았으면 통합포털 팝업만 허용한 뒤 한 번 더 연다.
-        trace = await invokePopupInTab(tab.id, mode, iljino);
-      }
-      await waitUntil(() => popupTabIds.length > 0, 8000);
-      popupTabId = popupTabIds.at(-1) || 0;
-      if (popupTabId) lastWorkLogPopupTabId = popupTabId;
-    }
-    return { state: trace.state || "unknown", trace, fulfilled, tabId: tab.id, popupTabId };
+    // 상세창은 포털 함수(fn_detail_open: window.open + 양식 전송) 대신 직접 연다.
+    // 스크립트로 연 창은 팝업 차단에 걸리고, 같은 이름의 창이 있으면 새 탭 없이 재사용되어 찾기 어렵기 때문이다.
+    // 목록 작업 영역의 WorkLogForm 값을 읽어, 열린 상세창이 있으면 그 창에서, 없으면 확장이 만든 포털 빈 창에서 같은 값을 전송한다.
+    const form = await readListForm(tab.id, mode, iljino);
+    const trace = { state: form.state, detail: form.detail || "", error: form.error || "" };
+    if (form.state !== "form_ready") return { state: trace.state, trace, fulfilled, tabId: tab.id, popupTabId: 0 };
+    const popupTabId = await preparePopupTab(await readScreenArea(tab.id));
+    await chrome.scripting.executeScript({
+      target: { tabId: popupTabId, frameIds: [0] }, world: "MAIN", func: submitWorkLogForm, args: [WORKLOG_REG_ACTION, form]
+    });
+    lastWorkLogPopupTabId = popupTabId;
+    trace.state = "popup_invoked";
+    return { state: trace.state, trace, fulfilled, tabId: tab.id, popupTabId };
   } finally {
-    chrome.tabs.onCreated.removeListener(onPopupCreated);
     chrome.webNavigation.onCommitted.removeListener(onCommitted);
   }
+}
+
+const WORKLOG_REG_ACTION = "http://ep.humetro.busan.kr/irj/servlet/prt/portal/prtroot/kr.busan.humetro.cbo.erp.work_log.WorkLogReg";
+const PORTAL_BLANK_URL = "http://ep.humetro.busan.kr/irj/servlet/prt/portal/prtroot/kr.busan.humetro.cbo.ep.mis_menu.BLANK";
+
+// 목록 탭에서 상세창 양식 값을 읽는다(작업 영역이 준비될 때까지 최대 6초).
+async function readListForm(tabId, modeCode, iljino) {
+  let form = { state: "trace_missing" };
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
+    try {
+      const [result] = await chrome.scripting.executeScript({
+        target: { tabId, frameIds: [0] }, world: "MAIN", func: collectWorkLogForm, args: [modeCode, iljino]
+      });
+      form = result?.result || form;
+    } catch (error) {
+      form = { state: "javascript_error", error: String(error?.message || error) };
+    }
+    if (form.state === "form_ready") break;
+    await delay(100);
+  }
+  return form;
+}
+
+// MAIN world에 주입된다. 목록 작업 영역의 WorkLogForm에 조회 방식·일지번호를 넣고 전송할 값을 모은다.
+function collectWorkLogForm(modeCode, iljino) {
+  try {
+    const outer = document.querySelector("#ivuFrm_page0ivu1");
+    if (!outer) return { state: "outer_iframe_missing" };
+    const inner = outer.contentDocument?.querySelector("iframe[name='isolatedWorkArea']");
+    if (!inner) return { state: "inner_iframe_missing" };
+    const win = inner.contentWindow;
+    const form = win.document?.WorkLogForm;
+    const detail = `jquery=${!!win.$},WorkLogForm=${!!form}`;
+    if (!win.$ || !form || win.document.readyState === "loading") return { state: "popup_function_not_ready", detail };
+    if (modeCode === "MOD" && iljino) win.$("#V_ILJINO").val(iljino);
+    win.$("#I_MODE").val(modeCode);
+    const fields = [];
+    for (const element of form.elements) {
+      if (!element.name || element.disabled) continue;
+      const type = String(element.type || "").toLowerCase();
+      if (["button", "submit", "reset", "file", "image"].includes(type)) continue;
+      if ((type === "checkbox" || type === "radio") && !element.checked) continue;
+      if (element.tagName === "SELECT" && element.multiple) {
+        for (const option of element.options) if (option.selected) fields.push([element.name, option.value]);
+        continue;
+      }
+      fields.push([element.name, element.value]);
+    }
+    return {
+      state: "form_ready", detail, fields, charset: win.document.characterSet || "UTF-8",
+      method: form.method || "post", enctype: form.enctype || "application/x-www-form-urlencoded"
+    };
+  } catch (error) {
+    return { state: "javascript_error", error: String(error?.message || error) };
+  }
+}
+
+// 업무일지 상세창을 맨 앞으로 가져온다. Windows가 다른 프로그램의 창 전환을 막을 수 있으므로
+// 창 제목에 잠시 표식(token)을 붙여 통합자동화가 그 창을 직접 활성화할 수 있게 한다(1.5초 뒤 원래 제목).
+async function focusWorkLogPopup(tabId, token) {
+  const id = tabId || lastWorkLogPopupTabId;
+  const tab = id ? await chrome.tabs.get(id).catch(() => null) : null;
+  if (!tab || !isWorkLogPopupUrl(tab.url)) return 0;
+  await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+  if (/^[0-9A-Za-z_]{4,40}$/.test(token)) {
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id, frameIds: [0] }, world: "MAIN", args: [token],
+      func: (mark) => {
+        const original = document.title.replace(/^\[\w+\] /, "");
+        document.title = `[${mark}] ${original}`;
+        setTimeout(() => { if (document.title.startsWith(`[${mark}] `)) document.title = original; }, 1500);
+      }
+    }).catch(() => {});
+  }
+  return tab.id;
+}
+
+// 목록 탭이 있는 화면의 작업 영역(작업 표시줄 제외, 창 좌표와 같은 단위). 실패하면 null.
+async function readScreenArea(tabId) {
+  try {
+    const [result] = await chrome.scripting.executeScript({
+      target: { tabId, frameIds: [0] }, world: "MAIN",
+      func: () => ({ left: screen.availLeft, top: screen.availTop, width: screen.availWidth, height: screen.availHeight })
+    });
+    const area = result?.result;
+    return area && area.width > 0 && area.height > 0 ? area : null;
+  } catch {
+    return null;
+  }
+}
+
+// 상세창으로 쓸 탭: 열린 업무일지 상세창이 있으면 그 탭(위치 그대로), 없으면 포털 빈 페이지 팝업 창을 화면 가운데에 새로 만든다.
+async function preparePopupTab(screenArea) {
+  const tabs = await chrome.tabs.query({ url: WORKLOG_POPUP_URL });
+  const existing = tabs.find((tab) => tab.id === lastWorkLogPopupTabId) || tabs.sort((a, b) => b.id - a.id)[0];
+  if (existing) {
+    await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+    return existing.id;
+  }
+  const area = screenArea || { left: 0, top: 0, width: 1280, height: 900 };
+  const width = Math.min(1040, area.width);
+  const height = Math.min(800, area.height);
+  const created = await chrome.windows.create({
+    url: PORTAL_BLANK_URL, type: "popup", focused: true, width, height,
+    left: Math.round(area.left + (area.width - width) / 2),
+    top: Math.round(area.top + (area.height - height) / 2)
+  });
+  const tabId = created.tabs[0].id;
+  // 빈 페이지가 포털 주소로 열려야 같은 출처로 양식을 보낼 수 있다(쿠키 포함).
+  await waitUntil(async () => {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    return !!tab && String(tab.url || "").startsWith("http://ep.humetro.busan.kr/") && tab.status === "complete";
+  }, 10000);
+  return tabId;
+}
+
+// MAIN world에 주입된다. 이 창에서 상세창 양식을 전송하고, 포털 응답을 기다리는 동안 안내를 띄운다.
+function submitWorkLogForm(action, data) {
+  window.__taLeaving = true; // 창 찾기가 곧 사라질 이전 화면을 고르지 않게 한다.
+  window.name = "reg";
+  try {
+    const box = document.createElement("div");
+    box.style.cssText = "position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;"
+      + "font:bold 15px 'Malgun Gothic',sans-serif;color:#1f3a5f;background:rgba(245,248,251,.96)";
+    box.innerHTML = "<div>통합자동화 · 업무일지 화면을 불러오는 중…</div><div style='font-weight:normal;font-size:12px;color:#52606d'>포털 응답을 기다리고 있습니다. 화면이 열리면 바로 입력을 시작합니다.</div>";
+    (document.body || document.documentElement).appendChild(box);
+  } catch {
+    // 안내 표시는 보조 기능이다.
+  }
+  const form = document.createElement("form");
+  form.method = data.method || "post";
+  form.action = action;
+  form.target = "_self";
+  form.enctype = data.enctype || "application/x-www-form-urlencoded";
+  form.acceptCharset = data.charset || "UTF-8";
+  for (const [name, value] of data.fields || []) {
+    const input = document.createElement("input");
+    input.type = "hidden";
+    input.name = name;
+    input.value = value;
+    form.appendChild(input);
+  }
+  (document.body || document.documentElement).appendChild(form);
+  HTMLFormElement.prototype.submit.call(form);
+  return true;
 }
 
 // 업무일지 목록 페이지의 부서 조회(BOOKSCH) 요청 하나를 서버에 보내지 않고 준비한 응답으로 끝낸다.
@@ -315,90 +462,6 @@ function installBookschHook(body) {
     }
     return send.apply(this, arguments);
   };
-}
-
-// 목록 탭 최상위 프레임에서 업무일지 작업 영역의 fn_detail_open을 호출하고 결과(trace)를 돌려준다.
-async function invokePopupInTab(tabId, modeCode, iljino) {
-  await chrome.scripting.executeScript({
-    target: { tabId, frameIds: [0] }, world: "MAIN", func: startWorkLogPopup, args: [modeCode, iljino]
-  });
-  let trace = { state: "trace_missing" };
-  const deadline = Date.now() + 6000;
-  while (Date.now() < deadline) {
-    await delay(100);
-    try {
-      const [result] = await chrome.scripting.executeScript({
-        target: { tabId, frameIds: [0] }, world: "MAIN", func: () => window.__workLogPopupTrace || { state: "trace_missing" }
-      });
-      trace = result?.result || trace;
-    } catch {
-      // 페이지 이동 중에는 실행이 실패할 수 있다.
-    }
-    if (["popup_invoked", "javascript_error"].includes(trace.state)) break;
-  }
-  return trace;
-}
-
-// MAIN world에 주입된다. 작업 영역 프레임이 준비되면 상세 팝업을 열고,
-// 포털 응답을 기다리는 동안 빈 팝업 창에 '불러오는 중' 안내를 띄운다.
-function startWorkLogPopup(modeCode, iljino) {
-  const trace = window.__workLogPopupTrace = { state: "waiting", attempts: 0, detail: "", error: "" };
-  let count = 0;
-  const timer = setInterval(() => {
-    count += 1;
-    trace.attempts = count;
-    if (count >= 50) clearInterval(timer);
-    try {
-      const outer = document.querySelector("#ivuFrm_page0ivu1");
-      if (!outer) { trace.state = "outer_iframe_missing"; return; }
-      const inner = outer.contentDocument?.querySelector("iframe[name='isolatedWorkArea']");
-      if (!inner) { trace.state = "inner_iframe_missing"; return; }
-      const win = inner.contentWindow;
-      trace.state = "work_area_found";
-      trace.detail = `jquery=${!!win.$},fn_detail_open=${!!win.fn_detail_open},WorkLogForm=${!!win.document?.WorkLogForm}`;
-      if (!(win.$ && win.fn_detail_open && win.document?.WorkLogForm)) { trace.state = "popup_function_not_ready"; return; }
-      clearInterval(timer);
-      if (modeCode === "MOD" && iljino) win.$("#V_ILJINO").val(iljino);
-      win.$("#I_MODE").val(modeCode);
-      const originalOpen = win.open;
-      let popup = null;
-      win.open = function () { popup = originalOpen.apply(win, arguments); return popup; };
-      try {
-        win.fn_detail_open("WorkLogForm", "reg", "kr.busan.humetro.cbo.erp.work_log.WorkLogReg", "width=1024,height=760,scrollbars=yes,resizable=yes,status=yes");
-      } finally {
-        win.open = originalOpen;
-      }
-      trace.state = "popup_invoked";
-      try {
-        const doc = popup?.document;
-        if (doc && (!doc.body || !doc.body.childElementCount)) {
-          const box = doc.createElement("div");
-          box.style.cssText = "position:fixed;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;"
-            + "font:bold 15px 'Malgun Gothic',sans-serif;color:#1f3a5f;background:#f5f8fb";
-          box.innerHTML = "<div>통합자동화 · 업무일지 화면을 불러오는 중…</div><div style='font-weight:normal;font-size:12px;color:#52606d'>포털 응답을 기다리고 있습니다. 화면이 열리면 바로 입력을 시작합니다.</div>";
-          (doc.body || doc.documentElement).appendChild(box);
-        }
-      } catch {
-        // 안내 표시는 보조 기능이다.
-      }
-    } catch (error) {
-      trace.state = "javascript_error";
-      trace.error = String(error?.message || error);
-    }
-  }, 100);
-}
-
-// 팝업 차단 때문에 상세창이 열리지 않으면 통합포털(ep.humetro.busan.kr) 팝업만 허용한다. 바꿨으면 true.
-async function allowPortalPopups() {
-  try {
-    if (!chrome.contentSettings?.popups) return false;
-    const current = await chrome.contentSettings.popups.get({ primaryUrl: "http://ep.humetro.busan.kr/" });
-    if (current?.setting === "allow") return false;
-    await chrome.contentSettings.popups.set({ primaryPattern: "http://ep.humetro.busan.kr/*", setting: "allow" });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function delay(ms) {
@@ -450,7 +513,8 @@ async function findWorkLogPopup(params) {
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     if (!tab || !isWorkLogPopupUrl(tab.url)) continue;
     const header = await readPopupHeader(tabId);
-    if (!header) continue;
+    // 양식을 보내 곧 바뀔 이전 화면이나 아직 불러오는 중인 화면은 고르지 않는다.
+    if (!header || header.leaving || !header.ready) continue;
     if (gijund && normalizeWorkLogDate(header.gijund) !== gijund) continue;
     if (params?.focus) {
       await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
@@ -629,7 +693,9 @@ async function handleMessage(message, sender = null) {
       // 7: 통합자동화 세션 공유(cookies.export/import)와 업무일지 열기(worklog.open).
       // 8: 업무일지 창 찾기·페이지 안 입력(worklog.find/run).
       // 9: 디버거 없이 업무일지 열기(webNavigation·scripting), 저장 대기·진행 표시.
-      return { version: 9 };
+      // 10: 상세창을 팝업 차단과 무관하게 직접 열기(양식 전송).
+      // 11: 업무일지 상세창 맨 앞으로(worklog.focus), 새 상세창 화면 가운데.
+      return { version: 11 };
     case "session.status":
       return getSessionStatus();
     case "session.attach":

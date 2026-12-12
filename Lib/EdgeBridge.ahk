@@ -12,7 +12,7 @@
 class EdgeBridge {
     static Dir := EnvGet("LOCALAPPDATA") "\Humetro\GongramBridge"
     static RequiredProtocolVersion := "3"
-    static RequiredExtensionVersion := 9
+    static RequiredExtensionVersion := 11
     static RequiredFeature := "dpapi-session-cookies"
 
     ; Native Host가 실행 중이고(=확장 서비스 워커가 연결됨) 프로토콜이 맞는지 확인한다.
@@ -135,6 +135,20 @@ class EdgeBridge {
         lines := this.Request("worklog.find", this.Base64EncodeText(JSON.stringify(params)), "", timeoutMs)
         result := lines.Length && lines[1] != "" ? JSON.parse(this.Base64DecodeText(lines[1])) : ""
         return result is Map && result.Get("found", 0) ? result.Get("tabId", 0) + 0 : 0
+    }
+
+    ; 업무일지 상세창을 맨 앞으로 가져온다. 확장이 창 제목에 잠시 붙인 표식으로 창을 찾아 직접 활성화한다.
+    ; 반환: 상세창 탭 번호(없으면 0)
+    static FocusWorkLog(tabId := 0, timeoutMs := 5000) {
+        token := "TA" A_TickCount Random(100, 999)
+        lines := this.Request("worklog.focus", (tabId + 0) ":" token, "", timeoutMs)
+        focused := lines.Length && RegExMatch(lines[1], "^\d+$") ? lines[1] + 0 : 0
+        if !focused
+            return 0
+        if hwnd := WinWait("[" token "] ahk_exe msedge.exe", , 1.5) {
+            try WinActivate("ahk_id " hwnd)
+        }
+        return focused
     }
 
     ; 업무일지 창 안에서 입력 작업(job)을 실행한다. 반환: Map(ok, state, message, missing[], changes[], alerts[] ...)

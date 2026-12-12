@@ -536,7 +536,7 @@ class RunWorkLog {
             if (existing != "") {
                 WorkLogProgress.Close()
                 LogDebug("[일지DOM] 기준일 업무일지가 이미 등록되어 있음 | 일지번호=" existing)
-                answer := this._AskYesNo(this.gijund " 업무일지가 이미 등록되어 있습니다.`n`n일지 생성을 건너뛰고 나머지 입력을 진행하시겠습니까?", "업무일지 생성")
+                answer := this._AskYesNo(this.gijund " 업무일지가 이미 생성되어 있습니다.`n`n이미 생성된 일지를 열고 나머지 입력을 진행하시겠습니까?", "업무일지 생성")
                 if !answer {
                     SetMacroStep("")
                     StopMacro()
@@ -591,6 +591,7 @@ class RunWorkLog {
             }
 
             SetMacroStep(name)
+            this.FocusPopup()
             WorkLogProgress.Show(name " 입력 중")
             ok := false
             try {
@@ -615,7 +616,9 @@ class RunWorkLog {
                 break
             }
             WorkLogProgress.Close()
+            this.FocusPopup()
             this._Notice("업무일지 입력 내역을 확인 후 " saveName "을 누르세요.")
+            this.FocusPopup()
             if !this._WaitHumanSave(section) {
                 SetMacroStep("")
                 StopMacro()
@@ -632,6 +635,15 @@ class RunWorkLog {
         }
         SetMacroStep("")
         return true
+    }
+
+    ; 업무일지 상세창을 맨 앞으로 가져온다(실패해도 진행).
+    FocusPopup() {
+        if !this.tabId
+            return
+        try EdgeBridge.FocusWorkLog(this.tabId)
+        catch as err
+            LogDebug("[일지DOM] 상세창 앞으로 가져오기 실패: " err.Message)
     }
 
     ; 사람이 업무일지 창에서 저장할 때까지 기다린다. Esc로 매크로를 멈출 수 있다.
@@ -782,19 +794,19 @@ class RunWorkLog {
         return text
     }
 
-    ; 확인 상자들은 화면 오른쪽 아래에 띄워 업무일지 창을 가리지 않게 한다.
+    ; 확인 상자들은 화면 가운데에 맨 위로 띄운다.
     _AskReview(text, title := "업무일지 확인") {
-        SetTimer(() => MoveMsgBoxToCorner(title), -100)
+        SetTimer(() => MoveMsgBoxToCenter(title), -50)
         return MsgBox(text, title, "OKCancel Iconi 262144") = "OK"
     }
 
     _Notice(text, title := "업무일지 확인") {
-        SetTimer(() => MoveMsgBoxToCorner(title), -100)
+        SetTimer(() => MoveMsgBoxToCenter(title), -50)
         MsgBox(text, title, "OK Iconi 262144")
     }
 
     _AskYesNo(text, title := "업무일지 진행") {
-        SetTimer(() => MoveMsgBoxToCorner(title), -100)
+        SetTimer(() => MoveMsgBoxToCenter(title), -50)
         return MsgBox(text, title, "YesNo Icon? 262144") = "Yes"
     }
 
@@ -1503,13 +1515,15 @@ class RunWorkLog {
 }
 
 ; 확인 상자(MsgBox)를 주 모니터 작업 영역의 오른쪽 아래로 옮긴다.
-MoveMsgBoxToCorner(title) {
+; 메시지 상자를 주 모니터 작업 영역 가운데로 옮긴다.
+; 숨은 창에서 띄운 MsgBox는 Windows가 마우스 근처·화면 구석에 놓기도 하므로 직접 맞춘다.
+MoveMsgBoxToCenter(title) {
     if !WinWait(title " ahk_class #32770", , 2)
         return
     try {
         WinGetPos(, , &width, &height)
         MonitorGetWorkArea(MonitorGetPrimary(), &left, &top, &right, &bottom)
-        WinMove(right - width - 20, bottom - height - 20)
+        WinMove(left + (right - left - width) // 2, top + (bottom - top - height) // 2)
     }
 }
 

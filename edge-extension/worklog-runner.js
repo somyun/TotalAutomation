@@ -661,5 +661,8 @@ export async function runWorkLogJob(job) {
 // 열린 업무일지 창의 기준일만 확인할 때 쓴다(창 찾기용).
 export function readWorkLogHeader() {
   const value = (id) => document.getElementById(id)?.value || "";
-  return { gijund: value("I_GIJUND"), iljino: value("I_ILJINO"), mode: value("I_MODE"), ready: document.readyState === "complete" && !!window.jQuery };
+  return {
+    gijund: value("I_GIJUND"), iljino: value("I_ILJINO"), mode: value("I_MODE"),
+    ready: document.readyState !== "loading" && !!window.jQuery, leaving: !!window.__taLeaving
+  };
 }

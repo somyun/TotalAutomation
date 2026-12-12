@@ -90,6 +90,11 @@ BuildRelease() {
     releaseVersion := VerifySapRfcVersion(sapRelease)
     AppendBuildLog("SAP RFC 프로토콜 1 / 릴리스 " releaseVersion " 확인 완료")
 
+    ; Edge 확장 Native Host는 배포 PC에서 컴파일하지 않도록 릴리스 빌드에서 미리 만든다.
+    SetBuildStatus("2/5 Edge Native Host 빌드 중...", 42)
+    BuildNativeHost()
+    AppendBuildLog("HandyLauncher.exe 빌드 완료")
+
     SetBuildStatus("3/5 Main.exe 64비트 빌드 중...", 50)
     DeleteIfExists(mainBuild)
     CompileAhk(compiler, mainSource, mainBuild, base64, iconPath)
@@ -109,6 +114,30 @@ BuildRelease() {
     DeleteIfExists(sapBuild)
     DeleteIfExists(mainBuild)
     AppendBuildLog("최종 산출물: " mainRelease " (SAP RFC 릴리스 " releaseVersion ")")
+}
+
+BuildNativeHost() {
+    hostDirectory := A_ScriptDir "\edge-extension\native-host"
+    compiler := A_WinDir "\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+    if !FileExist(compiler)
+        compiler := A_WinDir "\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+    source := hostDirectory "\HandyLauncher.cs"
+    interop := hostDirectory "\Interop.UIAutomationClient.dll"
+    build := hostDirectory "\HandyLauncher.build.exe"
+    release := hostDirectory "\HandyLauncher.exe"
+    for requiredPath in [compiler, source, interop] {
+        if !FileExist(requiredPath)
+            throw Error("Native Host 빌드 파일을 찾을 수 없습니다: " requiredPath)
+    }
+    DeleteIfExists(build)
+    command := QuoteArg(compiler) " /nologo /target:exe /out:" QuoteArg(build)
+        . " /reference:System.Web.Extensions.dll /reference:System.Security.dll"
+        . " /reference:" QuoteArg(interop) " " QuoteArg(source)
+    exitCode := RunWithTimeout(command, hostDirectory, 60000)
+    if (exitCode != 0 || !FileExist(build))
+        throw Error("HandyLauncher.exe 빌드에 실패했습니다. (종료 코드: " exitCode ")")
+    FileCopy(build, release, true)
+    DeleteIfExists(build)
 }
 
 CompileAhk(compiler, source, output, base, iconPath := "") {

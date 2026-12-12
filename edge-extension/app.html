@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>문서조회 도우미</title>
+  <link rel="icon" type="image/png" href="icons/icon32.png">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <div>
+        <p class="eyebrow">HUMETRO WORKSPACE <span id="appVersion" class="app-version"></span></p>
+      </div>
+    </header>
+
+    <section class="login-card">
+      <div class="login-fields">
+        <label>사번<input id="employeeId" autocomplete="username" autofocus></label>
+        <label class="password-field">1차 비밀번호<input id="password1" type="password" autocomplete="current-password"></label>
+        <label class="password-field second-password-field">2차 비밀번호<input id="password2" type="password" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" aria-describedby="password2Hint"><span id="password2Hint" class="visually-hidden">숫자 6자리</span></label>
+      </div>
+      <div class="actions">
+        <button id="loginButton" class="primary">로그인</button>
+        <button id="portalButton" class="ghost">통합포털 열기</button>
+        <div class="account-options" aria-label="로그인 설정">
+          <label class="account-check"><input id="saveCredentials" type="checkbox"> 계정정보 저장</label>
+          <label class="account-check"><input id="autoLogin" type="checkbox"> 자동로그인</label>
+        </div>
+      </div>
+    </section>
+
+    <nav class="tabs" aria-label="조회 기능">
+      <button class="tab active" data-tab="wait">공람대기</button>
+      <button class="tab" data-tab="complete">공람완료</button>
+      <button class="tab" data-tab="documents">문서함</button>
+      <button class="tab" data-tab="xplatform">선로출입</button>
+      <button class="tab" data-tab="mail">사내메일<span id="mailTabBadge" class="tab-badge" hidden></span></button>
+    </nav>
+
+    <section id="xplatformPanel" class="panel">
+      <div class="toolbar grid-xp">
+        <label>운전자 이름<input id="driverName"></label>
+        <label class="check"><input id="partialMatch" type="checkbox"> 부분 일치</label>
+        <label>시작일<div class="date-mask"><input id="startDate" class="date-mask-input" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="시작일"><button type="button" class="calendar-button" tabindex="-1" aria-label="시작일 달력 열기">📅</button><div id="startDateCalendar" class="calendar-popover" hidden></div></div></label>
+        <label>종료일<div class="date-mask"><input id="endDate" class="date-mask-input" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="종료일"><button type="button" class="calendar-button" tabindex="-1" aria-label="종료일 달력 열기">📅</button><div id="endDateCalendar" class="calendar-popover" hidden></div></div></label>
+        <button id="driverSearchButton" class="primary">조회</button>
+        <button id="driverCopyButton">선택 결과 복사</button>
+      </div>
+      <p id="driverStatus" class="status">선로출입 탭을 선택하면 로그인 부서의 정보를 불러옵니다.</p>
+      <div class="table-wrap"><table class="track-access-table">
+        <thead><tr><th class="select-col"></th><th>출입번호</th><th>요청부서</th><th>출입내역</th><th>작업구분</th><th>작업구간(From)</th><th>작업구간(To)</th><th>모터카 출고지</th><th>모터카 입고지</th><th>상태</th><th>승인번호</th><th>운행관제승인부서</th><th>운행관제승인자</th></tr></thead>
+        <tbody id="driverRows"></tbody>
+      </table></div>
+    </section>
+
+    <section id="mailPanel" class="panel">
+      <div class="panel-status-row mail-status-row">
+        <button id="mailViewToggleButton" type="button" class="ghost" aria-live="polite">새 메일만 표시</button>
+        <p id="mailStatus" class="status">사내메일 탭을 선택하면 받은 편지함을 불러옵니다.</p>
+        <select id="mailSearchKind" aria-label="메일 검색 종류">
+          <option value="all" selected>제목+작성자</option>
+          <option value="content">제목+내용</option>
+        </select>
+        <input id="mailSearchInput" type="search" maxlength="100" placeholder="검색어 입력 후 Enter" aria-label="메일 검색어">
+        <button id="mailSearchButton" type="button" class="primary mail-search-button" title="메일 검색" aria-label="메일 검색">🔍</button>
+        <button id="mailSearchClearButton" type="button" class="ghost mail-search-button" title="검색 해제" aria-label="검색 해제" hidden>✕</button>
+        <button id="mailRefreshButton" type="button" class="ghost">새로고침</button>
+      </div>
+      <div id="mailProgress" class="mail-progress" role="progressbar" aria-label="제목+내용 검색 진행도" aria-valuemin="0" aria-valuemax="100" hidden><div id="mailProgressBar"></div></div>
+      <div class="table-wrap"><table class="mail-table">
+        <colgroup><col class="mail-col-status"><col class="mail-col-attachment"><col class="mail-col-sender"><col class="mail-col-subject"><col class="mail-col-date"><col class="mail-col-size"></colgroup>
+        <thead><tr><th>상태</th><th><span class="visually-hidden">첨부</span></th><th>보낸이</th><th>제목</th><th>받은날짜</th><th>크기</th></tr></thead>
+        <tbody id="mailRows"></tbody>
+      </table></div>
+      <div id="mailScrollSentinel" class="scroll-sentinel" aria-hidden="true"></div>
+    </section>
+
+    <section id="handyPanel" class="panel active">
+      <div class="panel-status-row">
+        <button id="automaticCirculationButton" type="button" class="ghost">자동공람</button>
+        <p id="handyStatus" class="status">행을 더블클릭하면 문서를 엽니다.</p>
+      </div>
+      <div class="filters">
+        <label class="select-all-filter" title="전체 선택"><span class="visually-hidden">전체 선택</span><input id="selectAllHandy" type="checkbox" aria-label="조회 목록 전체 선택"></label>
+        <label>상태<div class="multi-filter"><button type="button" id="statusFilterButton" class="filter-button">전체</button><div id="statusFilterMenu" class="check-menu"></div></div></label>
+        <label>문서종류<div class="multi-filter"><button type="button" id="typeFilterButton" class="filter-button">전체</button><div id="typeFilterMenu" class="check-menu"></div></div></label>
+        <label>제목<input id="titleFilter" placeholder="띄어쓰기 다중 키워드 검색 가능 (예 : 보고 계획 전기)"></label>
+        <label>원기안자<input id="originalDrafterFilter"></label>
+        <label>최종결재자<input id="approverFilter"></label>
+        <label>공람지정자<input id="circulatorFilter"></label>
+        <label>시작날짜<div class="date-mask"><input id="draftFrom" class="date-mask-input" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="시작날짜"><button type="button" class="calendar-button" tabindex="-1" aria-label="시작날짜 달력 열기">📅</button><div id="draftFromCalendar" class="calendar-popover" hidden></div></div></label>
+        <label>종료날짜<div class="date-mask"><input id="draftTo" class="date-mask-input" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="종료날짜"><button type="button" class="calendar-button" tabindex="-1" aria-label="종료날짜 달력 열기">📅</button><div id="draftToCalendar" class="calendar-popover" hidden></div></div></label>
+        <div class="filter-reset-slot"><button id="clearFiltersButton" type="button" class="filter-reset-button" title="필터 초기화" aria-label="필터 초기화">🗑️</button></div>
+      </div>
+      <div class="table-wrap"><table class="handy-table">
+        <colgroup><col class="col-select"><col class="col-status"><col class="col-type"><col class="col-title"><col class="col-original"><col class="col-approver"><col class="col-circulator"><col class="col-draft-date"><col class="col-circulation-date"><col class="col-action"></colgroup>
+        <thead><tr><th class="select-col"></th><th>상태</th><th>문서종류</th><th>제목</th><th>원기안자</th><th>최종결재자</th><th>공람지정자</th><th>기안일시</th><th>공람일시</th><th class="action-spacer" aria-hidden="true"></th></tr></thead>
+        <tbody id="handyRows"></tbody>
+      </table></div>
+    </section>
+
+    <section id="documentsPanel" class="panel">
+      <div class="panel-status-row">
+        <label class="document-department-picker"><span>부서</span><select id="documentDepartmentSelect" aria-label="문서함 부서 선택" disabled><option value="">부서 불러오는 중…</option></select></label>
+        <p id="documentsStatus" class="status">문서함 탭을 선택하면 올해 등록 문서를 불러옵니다.</p>
+      </div>
+      <div class="document-filters">
+        <label>상태<div class="multi-filter"><button type="button" id="documentStatusFilterButton" class="filter-button">전체</button><div id="documentStatusFilterMenu" class="check-menu"></div></div></label>
+        <label>등록구분<div class="multi-filter"><button type="button" id="documentRegistrationTypeFilterButton" class="filter-button">전체</button><div id="documentRegistrationTypeFilterMenu" class="check-menu"></div></div></label>
+        <label>문서번호<input id="documentNumberFilter"></label>
+        <label>제목<input id="documentTitleFilter" placeholder="띄어쓰기 다중 키워드 검색 가능 (예 : 보고 계획 전기)"></label>
+        <label>기안자<input id="documentDrafterFilter"></label>
+        <label>기안부서<input id="documentDraftDepartmentFilter"></label>
+        <label>접수자<input id="documentReceiverFilter"></label>
+        <label>시작날짜<div class="date-mask"><input id="documentDateFrom" class="date-mask-input" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="등록일자 시작날짜"><button type="button" class="calendar-button" tabindex="-1" aria-label="등록일자 시작날짜 달력 열기">📅</button><div id="documentDateFromCalendar" class="calendar-popover" hidden></div></div></label>
+        <label>종료날짜<div class="date-mask"><input id="documentDateTo" class="date-mask-input" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="등록일자 종료날짜"><button type="button" class="calendar-button" tabindex="-1" aria-label="등록일자 종료날짜 달력 열기">📅</button><div id="documentDateToCalendar" class="calendar-popover" hidden></div></div></label>
+        <div class="filter-reset-slot"><button id="documentSearchButton" type="button" class="filter-reset-button primary" title="문서 검색" aria-label="문서 검색">🔍</button></div>
+      </div>
+      <div class="table-wrap"><table class="documents-table">
+        <colgroup><col class="doc-col-status"><col class="doc-col-type"><col class="doc-col-number"><col class="doc-col-title"><col class="doc-col-person"><col class="doc-col-department"><col class="doc-col-person"><col class="doc-col-date"><col class="doc-col-date"><col class="doc-col-action"></colgroup>
+        <thead><tr><th>상태</th><th>등록구분</th><th>문서번호</th><th>제목</th><th>기안자</th><th>기안부서</th><th>접수자</th><th>등록일자</th><th>시행일자</th><th class="action-spacer" aria-hidden="true"></th></tr></thead>
+        <tbody id="documentRows"></tbody>
+      </table></div>
+      <div id="documentsScrollSentinel" class="scroll-sentinel" aria-hidden="true"></div>
+    </section>
+  </main>
+  <dialog id="confirmDialog" class="confirm-dialog" aria-labelledby="confirmDialogMessage">
+    <p id="confirmDialogMessage"></p>
+    <div class="confirm-dialog-actions">
+      <button id="confirmDialogCancel" type="button" class="ghost">취소</button>
+      <button id="confirmDialogOk" type="button" class="primary">확인</button>
+    </div>
+  </dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -40,7 +40,6 @@ SetTitleMatchMode 2
 #Include "Lib\CryptAES.ahk"
 #Include "Lib\UIA.ahk"
 #Include "Lib\UIA_Browser.ahk"
-#Include "Lib\Chrome.ahk"
 #Include "Lib\OCR.ahk"
 #Include "Lib\Gdip_All.ahk"
 #Include "Lib\TrayToast.ahk"
@@ -61,6 +60,12 @@ SetTitleMatchMode 2
 #Include "Lib\SapRfcRelease.ahk"
 #Include "Lib\SapRfcService.ahk"
 #Include "Lib\MaterialLocationService.ahk"
+; Edge 확장(조회도우미와 공유) 설치기: 조회도우미 install.ahk를 포함 모드로 사용한다.
+global INSTALL_INCLUDED_MODE := true
+global DOCS_EXTENSION_DIR := EnvGet("LOCALAPPDATA") "\Humetro\DocsAuto\edge-extension"
+global InstallerBridgeProbe := EdgeExtensionBridgeProbe
+#Include "EdgeInstaller.ahk"
+#Include "Lib\EdgeExtensionSetup.ahk"
 
 ; ==============================================================================
 ; 컴파일러 지시문
@@ -372,6 +377,8 @@ OnMessage(0x8500, RestoreWindow)
 
 ; 2. 메인 창
 ShowMainWindow()
+; Edge 세션 공유 확장 준비 상태를 창 표시 뒤에 확인한다(설치/업데이트 필요 시 안내).
+SetTimer(CheckEdgeExtensionSetup, -3000)
 
 ; ==============================================================================
 ; 메인 로직

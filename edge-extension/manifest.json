@@ -1,0 +1,77 @@
+{
+  "manifest_version": 3,
+  "name": "문서조회 도우미",
+  "version": "0.4.0",
+  "description": "Edge 로그인 세션을 공유하는 XPlatform·공람·문서함·사내메일 조회기",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "cookies",
+    "background",
+    "alarms",
+    "nativeMessaging",
+    "storage",
+    "tabs",
+    "webNavigation",
+    "clipboardWrite",
+    "declarativeNetRequestWithHostAccess",
+    "debugger"
+  ],
+  "host_permissions": [
+    "https://*.humetro.busan.kr/*",
+    "http://ep.humetro.busan.kr/*",
+    "wss://niw.humetro.busan.kr/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://btcep.humetro.busan.kr/portal/default/main/groupware/gwapproval.page*",
+        "https://niw.humetro.busan.kr/bms/com/hs/gwweb/appr/retrieveCnrsWaitDocList.act*"
+      ],
+      "js": [
+        "auto-circulation-badge.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://niw.humetro.busan.kr/wma/fld.do*"
+      ],
+      "js": [
+        "mail-popup-bridge.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "icons/document-button.png"
+      ],
+      "matches": [
+        "https://btcep.humetro.busan.kr/*",
+        "https://niw.humetro.busan.kr/*"
+      ]
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; img-src 'self' https://niw.humetro.busan.kr"
+  },
+  "action": {
+    "default_title": "업무 조회 열기",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "options_page": "app.html"
+}

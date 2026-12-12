@@ -172,245 +172,90 @@ class WebAutoLogin {
 
     ; ==============================================================================
     ; [메서드] LaunchLogSession
-    ; 설명: 쿠키 주입 후 Edge 브라우저를 실행하여 지정 기준일의 일지 작성/조회 창을 엽니다.
+    ; 설명: 사용자 Edge(조회도우미 확장)에서 지정 기준일의 일지 작성/조회 창을 엽니다.
+    ;       확장이 새 탭에 chrome.debugger를 잠시 붙여 부서 조회 응답을 사용자 분소로
+    ;       대체하고 상세 팝업(fn_detail_open)을 연 뒤 바로 분리합니다.
+    ;       별도 프로필 브라우저를 띄우지 않으므로 사용자의 Edge 로그인 세션이 유지됩니다.
     ; ==============================================================================
     static LaunchLogSession(user, mode := "mod", targetDate := "", skipPopup := false) {
         launchTick := A_TickCount
         targetDate := this._ResolveWorkLogTargetDate(user, targetDate)
         LogDebug("[일지준비] LaunchLogSession 시작 | mode=" mode " | targetDate=" targetDate " | skipPopup=" skipPopup)
+        if (mode != "mod" && mode != "reg")
+            return false
+
+        arbpl := user.Has("arbpl") ? Trim(String(user["arbpl"])) : ""
+        if (arbpl = "") {
+            ; 작업장 코드는 분소마다 다르므로 기본값을 두지 않고 직접 입력받는다.
+            arbplInput := InputBox("작업장 코드를 불러오지 못했습니다.`n소속 작업장 코드를 직접 입력해 주세요.", "작업장코드 입력", "w260 h150")
+            if (arbplInput.Result = "Cancel" || Trim(arbplInput.Value) = "")
+                return false
+            arbpl := Trim(arbplInput.Value)
+            user["arbpl"] := arbpl
+        }
+
         iljino := ""
-
-        if (!skipPopup) {
-            if (mode == "mod") {
-                headless := HeadlessAutomation(true, LogDebug)
-                if (!user.Has("arbpl") || user["arbpl"] == "") {
-                    ;작업장코드가 없으면 inputbox로 직접 입력받음
-                    arbplinput := InputBox("작업장 코드를 불러오는데 실패했습니다`n직접 입력해 주세요`n`n (호포전기분소 예 : 5129)", "작업장코드 입력",
-                        "w250 h150", "5129")
-
-                    if arbplinput.result = "Cancel"
-                        return false
-                    user["arbpl"] := arbplinput.Value
-                }
-                ; 조회와 팝업 검증에서 같은 근무 기준일을 사용하도록 날짜를 명시합니다.
-                iljino := headless.GetTodayWorkLogNumber(user["id"], user["arbpl"], targetDate)
-                LogDebug("[일지준비] 오늘자 일지번호 조회 완료 | found=" (iljino != "") " | elapsed=" (A_TickCount - launchTick) "ms")
-
-                if (iljino == "") {
-                    LogDebug("[오류] 오늘자 일지번호 찾기 실패 (작업장코드: " user["arbpl"] ")")
-                    MsgBox("오늘자 일지번호 찾기에 실패했습니다`n재시작 후 다시 시도해 보기 바랍니다`n(작업장코드: " user["arbpl"] ")")
-                    return false
-                }
-
-            } else if (mode != "reg") {
+        if (!skipPopup && mode == "mod") {
+            headless := HeadlessAutomation(true, LogDebug)
+            ; 조회와 팝업 검증에서 같은 근무 기준일을 사용하도록 날짜를 명시합니다.
+            iljino := headless.GetTodayWorkLogNumber(user["id"], arbpl, targetDate)
+            LogDebug("[일지준비] 오늘자 일지번호 조회 완료 | found=" (iljino != "") " | elapsed=" (A_TickCount - launchTick) "ms")
+            if (iljino == "") {
+                LogDebug("[오류] 오늘자 일지번호 찾기 실패 (작업장코드: " arbpl ")")
+                MsgBox("오늘자 일지번호 찾기에 실패했습니다`n재시작 후 다시 시도해 보기 바랍니다`n(작업장코드: " arbpl ")")
                 return false
             }
         }
 
-        ; 브라우저 인자 조립
-        edgePath := "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-        profile := A_Temp "\edge_cookie_profile" A_TickCount
-        args := ' --remote-debugging-port=9222 --user-data-dir="' profile '"'
-            . ' --no-first-run --no-default-browser-check --disable-default-apps about:blank'
-
-        ; 9222 포트가 이미 열려있는지 확인
-        isConnected := false
+        ; 앱이 직접 로그인해 세션을 만든 경우를 대비해 EP 쿠키를 Edge에도 맞춘다.
         try {
-            req := ComObject("WinHttp.WinHttpRequest.5.1")
-            req.Open("GET", "http://127.0.0.1:9222/json/version", false)
-            req.Send()
-            if (req.Status == 200)
-                isConnected := true
-        } catch {
-            isConnected := false
-        }
-        LogDebug("[일지준비] CDP 9222 상태 확인 | connected=" isConnected " | elapsed=" (A_TickCount - launchTick) "ms")
-
-        if (!isConnected) {
-            try {
-                Run(Format('"{1}" {2}', edgePath, args), , "Max", &edgePid)
-                LogDebug("[일지준비] 디버깅 Edge 실행 | pid=" edgePid " | elapsed=" (A_TickCount - launchTick) "ms")
-            } catch as e {
-                LogDebug("[오류] 브라우저 실행 실패: " e.Message)
-                MsgBox("브라우저 실행 실패: " e.Message, "오류", "Iconx")
-                return false
-            }
+            count := EdgeBridge.ImportCookies(SessionManager.Session, "i)^(ep\.)?humetro\.busan\.kr$")
+            LogDebug("[일지준비] Edge EP 쿠키 동기화 | count=" count)
+        } catch as syncErr {
+            LogDebug("[일지준비] Edge EP 쿠키 동기화 실패(계속 진행): " syncErr.Message)
         }
 
+        ; 업무일지 목록의 부서 조회(BOOKSCH) 응답을 사용자 분소 정보로 대체한다.
+        sabun := user.Has("id") ? user["id"] : ""
+        dept := user.Has("department") ? Trim(String(user["department"])) : ""
+        fakeResp := ":" sabun "::5010:전기사업소:" arbpl ":" dept "::::::::::::::::::::::::::::::::"
+        params := Map(
+            "listUrl", this.Worklog_List,
+            "mode", mode,
+            "iljino", iljino,
+            "fakeBody", WebAutoLogin._Base64Encode(fakeResp),
+            "skipPopup", skipPopup ? JSON.true : JSON.false
+        )
+
         try {
-            ; Chrome 인스턴스 연결
-            chromeInst := Chrome([], , , 9222)
-            LogDebug("[일지준비] CDP 연결 완료 | elapsed=" (A_TickCount - launchTick) "ms")
-
-            if (isConnected && chromeInst.HasProp("PID")) {
-                try WinActivate("ahk_pid " chromeInst.PID)
-            }
-
-            pages := chromeInst.GetPageList()
-            LogDebug("[일지준비] CDP 페이지 목록 획득 | count=" pages.Length " | elapsed=" (A_TickCount - launchTick) "ms")
-            page := ""
-
-            ; 팝업(일지 상세)이 아닌 페이지를 우선 선택 (과거일지 팝업 회피)
-            page := this._FindNonPopupPage(pages)
-
-            if (!page) {
-                ; 비-팝업 페이지가 없으면 새 탭 생성 (기존 일지 팝업 보호)
-                try {
-                    newReq := ComObject("WinHttp.WinHttpRequest.5.1")
-                    newReq.Open("PUT", "http://127.0.0.1:9222/json/new?about:blank", false)
-                    newReq.Send()
-                    if (newReq.Status == 200) {
-                        newTabInfo := JSON.parse(newReq.ResponseText)
-                        if newTabInfo.Has("webSocketDebuggerUrl") {
-                            wsUrl := StrReplace(newTabInfo["webSocketDebuggerUrl"], "localhost", "127.0.0.1")
-                            page := Chrome.Page(wsUrl)
-                        }
-                    }
-                }
-            }
-
-            if (!page) {
-                ; 최종 fallback: 아무 page 타입이라도 선택
-                for p in pages {
-                    if (p.Has("type") && p["type"] == "page") {
-                        if (p.Has("webSocketDebuggerUrl")) {
-                            wsUrl := StrReplace(p["webSocketDebuggerUrl"], "localhost", "127.0.0.1")
-                            page := Chrome.Page(wsUrl)
-                            break
-                        }
-                    }
-                }
-            }
-
-            if (page) {
-                cookieParams := SessionManager.GetCookiesForCDP()
-                LogDebug("[일지준비] 제어 대상 페이지 선택 완료 | cookieCount=" cookieParams.Length " | elapsed=" (A_TickCount - launchTick) "ms")
-                page.Call("Network.enable")
-                page.Call("Network.setCookies", Map("cookies", cookieParams))
-                LogDebug("[일지준비] CDP 쿠키 주입 완료 | elapsed=" (A_TickCount - launchTick) "ms")
-
-                    ; [Fetch 인터셉터 셋업]
-                    sabun := user.Has("id") ? user["id"] : ""
-                    arbpl := user.Has("arbpl") ? user["arbpl"] : "5129"
-                    dept := user.Has("department") ? user["department"] : "호포전기분소"
-
-                    fakeResp := ":" sabun "::5010:전기사업소:" arbpl ":" dept "::::::::::::::::::::::::::::::::"
-                    fakeB64 := WebAutoLogin._Base64Encode(fakeResp)
-
-                    fetchState := { reqId: "", done: false }
-
-                    interceptCB(msg) {
-                        if (fetchState.done)
-                            return
-                        if (!msg.Has("method") || msg["method"] != "Fetch.requestPaused")
-                            return
-
-                        params := msg["params"]
-                        reqId := params["requestId"]
-                        postData := (params.Has("request") && params["request"].Has("postData")) ? params["request"][
-                            "postData"] : ""
-
-                        if InStr(postData, "BOOKSCH") {
-                            fetchState.reqId := reqId
-                        } else {
-                            try page.Call("Fetch.continueRequest", Map("requestId", reqId), false)
-                        }
-                    }
-
-                    page._callback := interceptCB
-                    page.Call("Fetch.enable", Map("patterns", [Map("urlPattern", "*WorkLogData*", "requestStage",
-                        "Request")]))
-
-                    ; 업무일지 리스트 페이지 이동 (AJAX 발생)
-                    page.Call("Page.navigate", Map("url", this.Worklog_List)) ;헤더 포함
-                    LogDebug("[일지준비] 업무일지 목록 페이지 이동 요청 | elapsed=" (A_TickCount - launchTick) "ms")
-
-                    fetchTick := A_TickCount
-                    loop 150 {
-                        Sleep 100
-                        if (fetchState.reqId == "")
-                            continue
-
-                        try {
-                            page.Call("Fetch.fulfillRequest", Map(
-                                "requestId", fetchState.reqId,
-                                "responseCode", 200,
-                                "responseHeaders", [Map("name", "content-type", "value", "text/plain; charset=utf-8")],
-                                "body", fakeB64
-                            ))
-                        }
-
-                        fetchState.done := true
-                        fetchState.reqId := ""
-                        break
-                    }
-                    LogDebug("[일지준비] WorkLogData 인터셉트 종료 | fulfilled=" fetchState.done " | elapsed=" (A_TickCount - fetchTick) "ms")
-
-                    page.Call("Fetch.disable")
-                    page._callback := 0
-
-                    ; 리스트 페이지 로딩 대기 및 최대화
-                    listHwnd := WinWait("업무일지관리 - 부산교통공사", , 5)
-                    LogDebug("[일지준비] 업무일지 목록 창 대기 종료 | found=" (listHwnd ? true : false) " | elapsed=" (A_TickCount - launchTick) "ms")
-                    try {
-                        listHwnd := WinExist("업무일지관리 - 부산교통공사")
-                        if listHwnd {
-                            WinMaximize("ahk_id " listHwnd)
-                            WinActivate("ahk_id " listHwnd)
-                        }
-                    }
-
-                    ; skipPopup이면 리스트만 준비하고 종료
-                    if (skipPopup) {
-                        LogDebug("[일지준비] 목록 창 준비 완료(skipPopup) | elapsed=" (A_TickCount - launchTick) "ms")
-                        return true
-                    }
-
-                    modeCode := (mode == "mod") ? "MOD" : "REG"
-
-                    js := "(() => { window.__workLogPopupTrace = {state:'waiting', attempts:0, detail:'', error:''}; "
-                        . "let cnt = 0; "
-                        . "let inter = setInterval(() => { "
-                        . "    cnt += 1; window.__workLogPopupTrace.attempts = cnt; "
-                        . "    if (cnt >= 50) clearInterval(inter); "
-                        . "    try {"
-                        . "        const outer = document.querySelector('#ivuFrm_page0ivu1'); "
-                        . "        if (!outer) { window.__workLogPopupTrace.state = 'outer_iframe_missing'; return; } "
-                        . "        const inner = outer.contentDocument?.querySelector(`"iframe[name='isolatedWorkArea']`"); "
-                        . "        if (!inner) { window.__workLogPopupTrace.state = 'inner_iframe_missing'; return; } "
-                        . "        const win = inner.contentWindow; "
-                        . "        window.__workLogPopupTrace.state = 'work_area_found'; "
-                        . "        window.__workLogPopupTrace.detail = 'jquery=' + !!win.$ + ',fn_detail_open=' + !!win.fn_detail_open + ',WorkLogForm=' + !!win.document?.WorkLogForm; "
-                        . "        if (win.$ && win.fn_detail_open && win.document?.WorkLogForm) {"
-                        . "            clearInterval(inter); "
-
-                    if (mode == "mod" && iljino != "")
-                        js .= "            win.$('#V_ILJINO').val('" iljino "'); "
-
-                    js .= "            win.$('#I_MODE').val('" modeCode "'); "
-                        .
-                        "            win.fn_detail_open('WorkLogForm', 'reg', 'kr.busan.humetro.cbo.erp.work_log.WorkLogReg', 'width=1024,height=760,scrollbars=yes,resizable=yes,status=yes'); "
-                        . "            window.__workLogPopupTrace.state = 'popup_invoked'; "
-                        . "        } "
-                        . "        else { window.__workLogPopupTrace.state = 'popup_function_not_ready'; } "
-                        . "    } catch (e) { window.__workLogPopupTrace.state = 'javascript_error'; window.__workLogPopupTrace.error = String(e?.message || e); }"
-                        . "}, 100); })(); "
-
-                    page.Evaluate(js)
-                    LogDebug("[일지팝업] JavaScript 호출 감시 시작 | mode=" mode " | timeout=5000ms | elapsed=" (A_TickCount - launchTick) "ms")
-            } else {
-                LogDebug("[오류] 일지준비 제어 대상 CDP 페이지를 찾지 못함 | elapsed=" (A_TickCount - launchTick) "ms")
-            }
+            result := EdgeBridge.OpenWorkLog(params)
         } catch as e {
-            detail := e.Extra != "" ? " | " StrReplace(StrReplace(e.Extra, "`r", " "), "`n", " ") : ""
-            LogDebug("[오류] 브라우저 제어(쿠키/이동) 오류: Line" e.Line " " e.Message detail)
-            MsgBox("브라우저 제어(쿠키/이동) 오류: Line" e.Line "`n" e.Message, "오류", "Iconx")
+            LogDebug("[오류] Edge 확장 업무일지 열기 실패 | elapsed=" (A_TickCount - launchTick) "ms | " e.Message)
+            MsgBox("Edge에서 업무일지를 열지 못했습니다.`n" e.Message
+                . "`n`n문서조회 도우미 확장 프로그램이 설치되어 있는지 확인해 주세요.", "오류", "Iconx")
+            return false
+        }
+        state := result is Map ? String(result.Get("state", "")) : ""
+        fulfilled := result is Map && result.Get("fulfilled", 0) ? true : false
+        LogDebug("[일지준비] 확장 업무일지 열기 응답 | state=" state " | fulfilled=" fulfilled " | elapsed=" (A_TickCount - launchTick) "ms")
+
+        if (skipPopup) {
+            if WinWait("업무일지관리 - 부산교통공사", , 5)
+                this._ActivateListWindow()
+            LogDebug("[일지준비] 목록 창 준비 완료(skipPopup) | elapsed=" (A_TickCount - launchTick) "ms")
+            return true
+        }
+
+        if (state != "popup_invoked") {
+            trace := result is Map ? result.Get("trace", "") : ""
+            detail := trace is Map ? trace.Get("detail", "") : ""
+            jsError := trace is Map ? trace.Get("error", "") : ""
+            LogDebug("[오류] 업무일지 팝업 호출 실패 | state=" state " | detail=" detail " | error=" jsError)
+            MsgBox("업무일지 상세창을 열지 못했습니다.`n(상태: " (state = "" ? "알 수 없음" : state) ")", "오류", "Iconx")
             return false
         }
 
-        ; 열린 팝업창(일지 상세창)의 UIA 객체를 획득하여 반환
-
-        ; JS(fn_detail_open) 실행 후 업무일지 팝업의 UIA 객체를 최대 5초간 탐색
+        ; 업무일지 팝업의 UIA 객체를 최대 5초간 탐색
         popupTick := A_TickCount
         loop 50 {
             Sleep 100
@@ -419,10 +264,7 @@ class WebAutoLogin {
                 return cUIA
             }
         }
-        jsTrace := "조회 실패"
-        try jsTrace := page.Evaluate("JSON.stringify(window.__workLogPopupTrace || {state:'trace_missing'})")["value"]
-        LogDebug("[일지팝업] JavaScript 최종 상태 | " jsTrace)
-        this._LogWorkLogBrowserSnapshot(targetDate, "CDP 팝업 타임아웃")
+        this._LogWorkLogBrowserSnapshot(targetDate, "확장 팝업 타임아웃")
         LogDebug("[오류] 일지 상세창(팝업) 호출 시간 초과 - cUIA 연결 실패 | timeout=5000ms | total=" (A_TickCount - launchTick) "ms")
         MsgBox("일지 상세창(팝업) 호출 시간 초과`ncUIA 연결 실패", "알림", "Iconx")
         return false
@@ -647,38 +489,6 @@ class WebAutoLogin {
         return false
     }
 
-    ; ==============================================================================
-    ; [내부] _FindNonPopupPage
-    ; 설명: CDP 페이지 목록에서 팝업(일지 상세)이 아닌 페이지를 우선 선택
-    ;       리스트 페이지 > 일반 탭 순으로 우선순위
-    ; ==============================================================================
-    static _FindNonPopupPage(pages) {
-        ; 1차: 리스트 페이지(workset.03) 우선 탐색
-        for p in pages {
-            if (p.Has("type") && p["type"] == "page" && p.Has("url")) {
-                if (InStr(p["url"], "workset.03") || InStr(p["url"], "WorkLogList")) {
-                    if (p.Has("webSocketDebuggerUrl")) {
-                        wsUrl := StrReplace(p["webSocketDebuggerUrl"], "localhost", "127.0.0.1")
-                        return Chrome.Page(wsUrl)
-                    }
-                }
-            }
-        }
-        ; 2차: 팝업(WorkLogReg = 일지 상세)이 아닌 일반 탭 선택
-        for p in pages {
-            if (p.Has("type") && p["type"] == "page" && p.Has("url")) {
-                if InStr(p["url"], "WorkLogReg")
-                    continue
-                if (p.Has("webSocketDebuggerUrl")) {
-                    wsUrl := StrReplace(p["webSocketDebuggerUrl"], "localhost", "127.0.0.1")
-                    return Chrome.Page(wsUrl)
-                }
-            }
-        }
-        return false
-    }
-
-    ; ==============================================================================
     ; [내부] _PrepareSessionOnly
     ; ==============================================================================
     static _PrepareSessionOnly(user) {
@@ -713,7 +523,7 @@ class WebAutoLogin {
                 LogDebug("[일지준비] 레거시 조회 목록 이동 실패 | elapsed=" (A_TickCount - navTick) "ms")
                 return false
             }
-            dept := user.Has("department") ? user["department"] : "호포전기분소"
+            dept := user.Has("department") ? Trim(String(user["department"])) : ""
             targetName := targetDate " " dept " 업무일지"
 
             try {

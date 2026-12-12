@@ -1,5 +1,6 @@
 #Requires AutoHotkey v2.0
 #Include "Lib\SessionAuth.ahk"
+#Include "Lib\EdgeBridge.ahk"
 
 class SessionManager {
     static Session := 0
@@ -226,12 +227,6 @@ class SessionManager {
         if !this.IsReady()
             return ""
         return this.Session.GetCookieHeaderForUrl(url)
-    }
-
-    static GetCookiesForCDP() {
-        if !this.IsReady()
-            return []
-        return this.Session.GetCookiesForCDP()
     }
 
     static HasCookieForUrl(url, name) {

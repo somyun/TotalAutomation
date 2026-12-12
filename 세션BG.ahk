@@ -2,6 +2,7 @@
 #SingleInstance Ignore
 #Include "Lib\JSON.ahk"
 #Include "Lib\SessionAuth.ahk"
+#Include "Lib\EdgeBridge.ahk"
 
 global DEBUG_FILE := A_ScriptDir "\debug_bg.txt"
 

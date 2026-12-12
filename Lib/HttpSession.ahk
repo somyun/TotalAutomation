@@ -203,36 +203,6 @@ class HttpSession {
         return output
     }
 
-    GetCookiesForCDP() {
-        result := []
-        for _, cookie in this.CookieJar {
-            item := Map(
-                "name", cookie.Name,
-                "value", cookie.Value,
-                "path", cookie.Path,
-                ; JSON.ahk는 일반 0/1을 숫자로 직렬화하므로 CDP 전용 Boolean 타입을 사용한다.
-                "secure", cookie.Secure ? JSON.true : JSON.false,
-                "httpOnly", cookie.HttpOnly ? JSON.true : JSON.false
-            )
-
-            if cookie.HostOnly {
-                scheme := cookie.Secure ? "https" : "http"
-                item["url"] := scheme "://" cookie.Domain cookie.Path
-            } else {
-                item["domain"] := "." cookie.Domain
-            }
-
-            if (cookie.SameSite != "")
-                item["sameSite"] := cookie.SameSite
-            if (cookie.Expires != ""
-                && this.TryHttpDateToUnix(cookie.Expires, &expiresAt)
-                && expiresAt > 0)
-                item["expires"] := expiresAt
-            result.Push(item)
-        }
-        return result
-    }
-
     ExportCookies() {
         result := []
         for _, cookie in this.CookieJar {

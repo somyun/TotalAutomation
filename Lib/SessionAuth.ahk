@@ -276,6 +276,12 @@ class SessionAuthenticator {
     static Acquire(credentials) {
         employeeId := credentials["사번"]
 
+        ; 1순위: 사용자 Edge의 통합포털 세션을 공유한다(조회도우미 확장 브리지).
+        ; 별도 로그인을 하지 않으므로 이미 로그인된 Edge 세션이 끊기지 않는다.
+        edgeSession := this.TryAcquireFromEdge(credentials)
+        if IsObject(edgeSession)
+            return edgeSession
+
         try {
             restored := SessionStore.Load(employeeId)
             if IsObject(restored) {
@@ -295,6 +301,78 @@ class SessionAuthenticator {
         session.EmployeeId := employeeId
         this.ValidateUnifiedSession(session, employeeId)
         return session
+    }
+
+    ; Edge 확장 브리지로 세션을 얻는다. 브리지가 없거나 실패하면 0을 반환해 기존 경로로 넘어간다.
+    ; 단, 포털이 계정 정보를 거부한 경우(잠금 위험)에는 직접 로그인으로 재시도하지 않고 예외를 던진다.
+    static TryAcquireFromEdge(credentials) {
+        employeeId := credentials["사번"]
+        try {
+            if !EdgeBridge.EnsureRunning() || !EdgeBridge.IsSessionSharingReady() {
+                LogDebug("Edge 세션 공유 브리지를 사용할 수 없어 직접 로그인합니다.")
+                return 0
+            }
+            status := EdgeBridge.Status()
+            if status["portal"] {
+                if (status["employeeId"] != employeeId) {
+                    LogDebug("Edge에 다른 사번으로 로그인되어 있어 세션을 공유하지 않습니다.")
+                    return 0
+                }
+                LogDebug("Edge 통합포털 세션 공유 시작")
+            } else {
+                LogDebug("Edge 통합포털 세션이 없어 Edge에서 로그인합니다.")
+                loggedInId := EdgeBridge.Login(employeeId, credentials["1차비번"], credentials["2차비번"])
+                if (loggedInId != "" && loggedInId != employeeId) {
+                    LogDebug("Edge 로그인 사번이 요청 계정과 달라 세션을 공유하지 않습니다.")
+                    return 0
+                }
+            }
+
+            session := HttpSession()
+            session.ImportCookies(EdgeBridge.ExportCookies(employeeId))
+            session.EmployeeId := employeeId
+            if !session.HasCookieForUrl(this.BasePortal "/portal/", "JSESSIONID")
+                throw Error("Edge 세션에 포털 쿠키가 없습니다.")
+
+            ; Edge가 이미 MIS/EP 세션을 갖고 있으면 그대로 쓰고, 없거나 만료되었으면 새로 준비한다.
+            try {
+                this.ValidateUnifiedSession(session, employeeId)
+                LogDebug("Edge 통합 세션 검증 성공")
+                return session
+            } catch as validateErr {
+                LogDebug("Edge 세션 보강 필요: " validateErr.Message)
+            }
+            this.PrepareMisSession(session, employeeId)
+            this.PrepareEpSession(session, employeeId)
+            this.ValidateUnifiedSession(session, employeeId)
+
+            ; 새로 받은 MIS/EP 쿠키를 Edge에도 반영해 브라우저와 앱이 같은 세션을 쓰게 한다.
+            try {
+                count := EdgeBridge.ImportCookies(session, "i)^(mis|ep|niw|sso)\.humetro\.busan\.kr$|^humetro\.busan\.kr$")
+                LogDebug("Edge에 MIS/EP 세션 쿠키 반영: " count "개")
+            } catch as importErr {
+                LogDebug("Edge 쿠키 반영 실패(앱 세션은 유지): " importErr.Message)
+            }
+            LogDebug("Edge 공유 통합 세션 준비 완료")
+            return session
+        } catch as err {
+            message := err.Message
+            if InStr(message, "비밀번호 변경이 필요") && !InStr(message, "PASSWORD_CHANGE_REQUIRED")
+                throw Error("PASSWORD_CHANGE_REQUIRED: " message)
+            if this.IsCredentialRejection(message)
+                throw err
+            LogDebug("Edge 세션 공유 실패, 기존 방식으로 진행합니다: " message)
+            return 0
+        }
+    }
+
+    static IsCredentialRejection(message) {
+        for pattern in ["PORTAL_LOCKED:", "PASSWORD_CHANGE_REQUIRED:", "포털 1차 사용자 확인에 실패",
+            "포털 1차 비밀번호가 일치하지 않습니다", "포털 1차 비밀번호 확인에 실패", "포털 2차 비밀번호 확인에 실패"] {
+            if InStr(message, pattern)
+                return true
+        }
+        return false
     }
 
     static LoginPortalAndCentralSso(session, credentials) {

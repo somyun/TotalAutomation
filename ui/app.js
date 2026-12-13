@@ -1833,6 +1833,24 @@ function scrollSettingsToBottom() {
     });
 }
 
+function scrollSettingsElementToBottomIfNeeded(selector) {
+    Vue.nextTick(() => {
+        const contentArea = document.querySelector('.settings-content-area');
+        const element = document.querySelector(selector);
+        if (!contentArea || !element) return;
+
+        const areaRect = contentArea.getBoundingClientRect();
+        const elementRect = element.getBoundingClientRect();
+        const elementBottom = contentArea.scrollTop + elementRect.bottom - areaRect.top;
+        const visibleBottom = contentArea.scrollTop + contentArea.clientHeight;
+
+        // Only move the page when the control falls below the current view.
+        if (elementBottom > visibleBottom) {
+            contentArea.scrollTop = elementBottom - contentArea.clientHeight;
+        }
+    });
+}
+
 function addWorkerRow(data = {}) {
     settingsState.workers.push(normalizeWorker(Object.keys(data).length ? data : {}));
     autoSaveSettings();
@@ -3102,7 +3120,10 @@ function trackAgreementNeedsRenewal(today = new Date()) {
 }
 
 function runTrackAccessTask() {
-    const needsRenewal = !trackAccessState.agreementLookupFresh && trackAgreementNeedsRenewal();
+    const requiresAgreement = ['2', '4', '6'].includes(String(trackAccessState.form.workType));
+    const needsRenewal = requiresAgreement
+        && !trackAccessState.agreementLookupFresh
+        && trackAgreementNeedsRenewal();
     if (needsRenewal) {
         if (trackAccessState.renewalConfirmPending) return;
         trackAccessState.renewalConfirmPending = true;
@@ -3342,7 +3363,7 @@ function addGeneralWorkRow(data = {}) {
     };
     settingsState.dailyLogDefaults.generalWork.push(normalizeGeneralWork(row));
     autoSaveSettings();
-    scrollSettingsToBottom();
+    scrollSettingsElementToBottomIfNeeded('#tab-preset .add-row-btn');
 }
 
 function toggleGeneralWorkShift() {

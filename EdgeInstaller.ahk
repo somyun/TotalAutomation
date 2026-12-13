@@ -72,6 +72,7 @@ BuildInstallerGui() {
     installButton := installerGui.AddButton("x400 y208 w88 h34 Default", "설치")
     installButton.Enabled := false
     installButton.OnEvent("Click", InstallExtension)
+    SetInstallerButtonElevationShield(true)
 
     installerGui.Show("w520 h260 Center")
     try WinRestore("ahk_id " installerGui.Hwnd)
@@ -95,11 +96,13 @@ CheckInstallationStatus(*) {
                 UpdateInstallerStatus("설치 상태가 정상입니다", "확장 프로그램과 백그라운드 연결이 정상적으로 실행 중입니다.", 100)
                 installButton.Text := "설치됨"
                 installButton.Enabled := false
+                SetInstallerButtonElevationShield(false)
             } else {
                 installerFinished := false
                 UpdateInstallerStatus("브라우저 통합연결 커넥터 연결을 복구합니다", "연결 복구를 누르면 비활성 확장을 먼저 켜고, 활성 상태라면 브리지를 다시 연결합니다.", 55)
                 installButton.Text := "연결 복구"
                 installButton.Enabled := true
+                SetInstallerButtonElevationShield(true)
                 installButton.Focus()
             }
         } else {
@@ -108,6 +111,7 @@ CheckInstallationStatus(*) {
             UpdateInstallerStatus("브라우저 통합연결 커넥터를 설치합니다", "msedge 확장프로그램을 설치해야 합니다. 설치를 눌러 진행하세요.", 0)
             installButton.Text := "설치"
             installButton.Enabled := true
+            SetInstallerButtonElevationShield(true)
             installButton.Focus()
         }
     } catch as err {
@@ -115,6 +119,7 @@ CheckInstallationStatus(*) {
         UpdateInstallerStatus("설치 상태를 확인하지 못했습니다", err.Message, 0, true)
         installButton.Text := "다시 시도"
         installButton.Enabled := true
+        SetInstallerButtonElevationShield(true)
     } finally {
         closeButton.Text := "닫기"
         closeButton.Enabled := true
@@ -161,11 +166,12 @@ InstallExtension(*) {
 
     try {
         InstallerDebugLog("installer.install begin button=" installButton.Text " extensionDir=" extensionDir)
+        UpdateInstallerStatus("권한 확인 중…", "Edge 백그라운드 모드 설정을 확인하고 있습니다.", 3)
+        ConfigureEdgeBackgroundMode()
         UpdateInstallerStatus("설치 준비 중…", "개발자 모드 프로필의 경고 유예 기간을 확인하고 있습니다.", 5)
         if !EnsureEdgeDeveloperWarningSnooze() {
             throw Error("Edge 재시작이 취소되어 확장 프로그램 설치 또는 연결 복구를 중단했습니다.`n다시 진행하려면 설치 버튼을 눌러 주세요.")
         }
-        ConfigureEdgeBackgroundMode()
         ; 사용자가 안내에 따라 Edge에서 직접 다시 로드한 뒤 누른 "다시 시도"는
         ; UI의 다시 로드 버튼을 또 찾지 않고 실제 브리지 회복 여부부터 확인한다.
         if installButton.Text = "다시 시도" {
@@ -300,6 +306,7 @@ InstallExtension(*) {
         UpdateInstallerStatus("설치하지 못했습니다", err.Message, 0, true)
         installButton.Text := "다시 시도"
         installButton.Enabled := true
+        SetInstallerButtonElevationShield(true)
         closeButton.Text := "닫기"
         closeButton.Enabled := true
         ; 오류 원인을 확인할 수 있도록 확장 관리 탭은 닫지 않는다.
@@ -673,6 +680,7 @@ FinishInstall(title, detail, showResult := true) {
     installerFinished := true
     UpdateInstallerStatus(title, detail, 100)
     installButton.Visible := false
+    SetInstallerButtonElevationShield(false)
     closeButton.Text := "닫기"
     closeButton.Enabled := true
     closeButton.Focus()
@@ -724,15 +732,60 @@ ConfigureEdgeBackgroundMode() {
     if machinePolicyValue = 1
         return true
 
-    ; Recommended 정책은 사용자가 Edge 설정에서 백그라운드 실행을 꺼 둔 경우
-    ; 그 선택에 밀리므로 자동 시작을 보장하지 못한다. 사용자 범위 필수 정책을
-    ; 적용해 마지막 일반 창을 닫아도 확장 서비스 워커와 세션 엔진을 유지한다.
-    ; 이 정책은 창을 숨기거나 창 크기를 변경하지 않는다.
     userPolicyKey := "HKCU\Software\Policies\Microsoft\Edge"
-    try RegWrite(1, "REG_DWORD", userPolicyKey, "BackgroundModeEnabled")
+    try userPolicyValue := RegRead(userPolicyKey, "BackgroundModeEnabled")
+    catch
+        userPolicyValue := ""
+    if userPolicyValue = 1
+        return true
+
+    ; 설치/복구 버튼에서 표시한 UAC 권한으로 대상 Windows 사용자의 HKCU에 기록한다.
+    ; 표준 사용자가 다른 관리자 계정의 자격 증명을 입력해도 대상 SID를 유지한다.
+    userSid := GetCurrentWindowsUserSid()
+    commandTarget := A_IsCompiled
+        ? '"' A_ScriptFullPath '"'
+        : '"' A_AhkPath '" "' A_ScriptFullPath '"'
+    command := '*RunAs ' commandTarget ' --set-edge-background-mode "' userSid '"'
+    try exitCode := RunWait(command, A_ScriptDir, "Hide")
     catch as err
-        throw Error("Microsoft Edge 백그라운드 모드를 설정하지 못했습니다.`n" err.Message)
+        throw Error("Microsoft Edge 백그라운드 모드 설정을 위한 UAC 권한을 얻지 못했습니다.`n" err.Message)
+    if exitCode != 0
+        throw Error("Microsoft Edge 백그라운드 모드를 설정하지 못했습니다. (권한 설정 프로세스 종료 코드: " exitCode ")")
+    InstallerDebugLog("edge-background-mode.set-by-elevated-helper sid=" userSid)
     return true
+}
+
+SetInstallerButtonElevationShield(show := true) {
+    global installButton
+    if !IsObject(installButton)
+        return
+    ; BCM_SETSHIELD: Windows가 버튼에 표준 UAC 방패 아이콘을 표시한다.
+    try SendMessage(0x160C, 0, show ? 1 : 0, installButton)
+}
+
+GetCurrentWindowsUserSid() {
+    tokenHandle := 0
+    sidStringPtr := 0
+    processHandle := DllCall("Kernel32\GetCurrentProcess", "Ptr")
+    if !DllCall("Advapi32\OpenProcessToken", "Ptr", processHandle, "UInt", 0x0008, "Ptr*", &tokenHandle, "Int")
+        throw OSError(A_LastError, "현재 Windows 사용자 토큰 열기 실패")
+    try {
+        requiredSize := 0
+        DllCall("Advapi32\GetTokenInformation", "Ptr", tokenHandle, "Int", 1, "Ptr", 0, "UInt", 0, "UInt*", &requiredSize, "Int")
+        if !requiredSize
+            throw OSError(A_LastError, "현재 Windows 사용자 SID 크기 확인 실패")
+        tokenUser := Buffer(requiredSize, 0)
+        if !DllCall("Advapi32\GetTokenInformation", "Ptr", tokenHandle, "Int", 1, "Ptr", tokenUser.Ptr, "UInt", requiredSize, "UInt*", &requiredSize, "Int")
+            throw OSError(A_LastError, "현재 Windows 사용자 SID 확인 실패")
+        sidPointer := NumGet(tokenUser, 0, "Ptr")
+        if !DllCall("Advapi32\ConvertSidToStringSidW", "Ptr", sidPointer, "Ptr*", &sidStringPtr, "Int")
+            throw OSError(A_LastError, "현재 Windows 사용자 SID 변환 실패")
+        return StrGet(sidStringPtr, "UTF-16")
+    } finally {
+        if sidStringPtr
+            DllCall("Kernel32\LocalFree", "Ptr", sidStringPtr, "Ptr")
+        DllCall("Kernel32\CloseHandle", "Ptr", tokenHandle)
+    }
 }
 
 ShowInstallResult(title, detail, isError := false) {

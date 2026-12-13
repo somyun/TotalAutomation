@@ -12,6 +12,27 @@ if A_Args.Length = 1 && A_Args[1] = "--verify-sap-package" {
         ExitApp(1)
     }
 }
+; UAC 승격 프로세스는 현재 대화형 사용자의 HKCU 대신 대상 SID 하이브에만
+; Edge 백그라운드 정책을 기록하고 종료한다. 메인 앱 초기화/단일 인스턴스와 분리한다.
+if A_Args.Length = 2 && A_Args[1] = "--set-edge-background-mode" {
+    try {
+        targetSid := A_Args[2]
+        if !RegExMatch(targetSid, "^S-1-(?:\d+-)+\d+$")
+            throw Error("Windows 사용자 SID 형식이 올바르지 않습니다.")
+        targetPolicyKey := "HKU\" targetSid "\Software\Policies\Microsoft\Edge"
+        currentValue := ""
+        try currentValue := RegRead(targetPolicyKey, "BackgroundModeEnabled")
+        catch
+            currentValue := ""
+        if currentValue != 1
+            RegWrite(1, "REG_DWORD", targetPolicyKey, "BackgroundModeEnabled")
+        ExitApp(0)
+    } catch as err {
+        MsgBox("Edge 백그라운드 모드 설정에 실패했습니다.`n`n" err.Message,
+            "통합자동화 - 권한 설정 실패", "Iconx")
+        ExitApp(1)
+    }
+}
 DetectHiddenWindows True
 SetTitleMatchMode 3
 hMutex := DllCall("CreateMutex", "ptr", 0, "int", false, "str", "통합자동화 ahk_exe main.exe", "ptr")
@@ -73,14 +94,14 @@ global InstallerBridgeProbe := EdgeExtensionBridgeProbe
 ; ==============================================================================
 ; 컴파일러 지시문
 ; ==============================================================================
-;@Ahk2Exe-SetVersion 3.7.0.0
-;@Ahk2Exe-SetProductVersion v3.7.0
+;@Ahk2Exe-SetVersion 3.7.1.0
+;@Ahk2Exe-SetProductVersion v3.7.1
 ;@Ahk2Exe-SetDescription 통합자동화
 ; ==============================================================================
 ; ==============================================================================
 ; 초기화
 ; ==============================================================================
-global AppVersion := "v3.7.0"
+global AppVersion := "v3.7.1"
 global wvc := ""
 global wv := ""
 global MainGui := ""

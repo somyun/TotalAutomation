@@ -227,10 +227,17 @@ async function openWorkLogWindow(params) {
   const fakeBody = params?.fakeBody ? base64Utf8Decode(String(params.fakeBody)) : "";
   const skipPopup = Boolean(params?.skipPopup);
 
-  const normalWindows = await chrome.windows.getAll({ windowTypes: ["normal"] });
+  // 재시도(로그인 화면으로 넘어갔던 경우)는 앞서 연 목록 탭을 그대로 다시 쓴다(로그인 화면 탭이 남지 않게).
+  const reuseTabId = Number(params?.tabId) || 0;
+  const reusable = reuseTabId ? await chrome.tabs.get(reuseTabId).catch(() => null) : null;
+  const normalWindows = reusable ? [] : await chrome.windows.getAll({ windowTypes: ["normal"] });
   const targetWindow = normalWindows.find((window) => window.focused) || normalWindows.at(-1);
   let tab;
-  if (targetWindow) {
+  if (reusable) {
+    tab = reusable;
+    await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+    await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  } else if (targetWindow) {
     tab = await chrome.tabs.create({ windowId: targetWindow.id, url: "about:blank", active: true });
     await chrome.windows.update(targetWindow.id, { focused: true, state: "maximized" });
   } else {
@@ -259,14 +266,25 @@ async function openWorkLogWindow(params) {
   chrome.webNavigation.onCommitted.addListener(onCommitted);
   try {
     await chrome.tabs.update(tab.id, { url: listUrl });
+    // EP 세션(로그온 티켓)이 Edge에서 끊겨 있으면 목록 대신 통합로그인 화면으로 넘어간다.
+    // 그때는 기다리지 않고 바로 알려 통합자동화가 세션을 다시 맞춘 뒤 같은 탭에서 재시도하게 한다.
+    const login = createLoginWatcher(tab.id);
     let fulfilled = false;
-    if (fakeBody) fulfilled = await waitUntil(fulfilledInTab, 15000);
+    if (fakeBody) {
+      await waitUntil(async () => {
+        if (await login.landed()) return true;
+        fulfilled = await fulfilledInTab();
+        return fulfilled;
+      }, 15000);
+    }
+    if (!fulfilled && await login.landed()) return { state: "login_required", fulfilled, tabId: tab.id, popupTabId: 0 };
     if (skipPopup) return { state: "list_ready", fulfilled, tabId: tab.id };
 
     // 상세창은 포털 함수(fn_detail_open: window.open + 양식 전송) 대신 직접 연다.
     // 스크립트로 연 창은 팝업 차단에 걸리고, 같은 이름의 창이 있으면 새 탭 없이 재사용되어 찾기 어렵기 때문이다.
     // 목록 작업 영역의 WorkLogForm 값을 읽어, 열린 상세창이 있으면 그 창에서, 없으면 확장이 만든 포털 빈 창에서 같은 값을 전송한다.
-    const form = await readListForm(tab.id, mode, iljino);
+    const form = await readListForm(tab.id, mode, iljino, fulfilled ? null : login);
+    if (form.state === "login_required") return { state: "login_required", fulfilled, tabId: tab.id, popupTabId: 0 };
     const trace = { state: form.state, detail: form.detail || "", error: form.error || "" };
     if (form.state !== "form_ready") return { state: trace.state, trace, fulfilled, tabId: tab.id, popupTabId: 0 };
     const popupTabId = await preparePopupTab(await readScreenArea(tab.id));
@@ -284,11 +302,50 @@ async function openWorkLogWindow(params) {
 const WORKLOG_REG_ACTION = "http://ep.humetro.busan.kr/irj/servlet/prt/portal/prtroot/kr.busan.humetro.cbo.erp.work_log.WorkLogReg";
 const PORTAL_BLANK_URL = "http://ep.humetro.busan.kr/irj/servlet/prt/portal/prtroot/kr.busan.humetro.cbo.ep.mis_menu.BLANK";
 
+// 탭이 로그인 화면(통합포털 로그인·EP 로그온)에 머물러 있는지 확인한다.
+// SSO 중간 단계로 로그인 주소를 잠깐 거쳐 가는 경우를 로그인 화면으로 오인하지 않도록
+// 로그인 화면이 1.2초 이상 계속 보일 때만 도착한 것으로 본다.
+function createLoginWatcher(tabId, holdMs = 1200) {
+  let since = 0;
+  return {
+    async landed() {
+      if (await isLoginScreen(tabId)) {
+        if (!since) since = Date.now();
+        return Date.now() - since >= holdMs;
+      }
+      since = 0;
+      return false;
+    }
+  };
+}
+
+const LOGIN_URL_PATTERN = /^https:\/\/btcep\.humetro\.busan\.kr\/user\/login|^https:\/\/sso\.humetro\.busan\.kr\/[^?#]*login|^https?:\/\/ep\.humetro\.busan\.kr\/irj\/portal\/login/i;
+
+async function isLoginScreen(tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab) return false;
+  const url = String(tab.url || tab.pendingUrl || "");
+  if (LOGIN_URL_PATTERN.test(url)) return true;
+  if (!/^https?:\/\/[^/]*humetro\.busan\.kr\//i.test(url) || tab.status !== "complete") return false;
+  try {
+    // EP 로그온 화면은 주소가 /irj/portal 그대로일 수 있어 비밀번호 입력란으로 판단한다(목록 화면에는 없다).
+    const [result] = await chrome.scripting.executeScript({
+      target: { tabId, frameIds: [0] }, world: "MAIN",
+      func: () => Boolean(document.querySelector("input[type='password'], input[name='j_password']"))
+    });
+    return result?.result === true;
+  } catch {
+    return false;
+  }
+}
+
 // 목록 탭에서 상세창 양식 값을 읽는다(작업 영역이 준비될 때까지 최대 6초).
-async function readListForm(tabId, modeCode, iljino) {
+// login이 주어지면 로그인 화면에 도착했을 때 기다리지 않고 login_required를 돌려준다.
+async function readListForm(tabId, modeCode, iljino, login = null) {
   let form = { state: "trace_missing" };
   const deadline = Date.now() + 6000;
   while (Date.now() < deadline) {
+    if (login && await login.landed()) return { state: "login_required" };
     try {
       const [result] = await chrome.scripting.executeScript({
         target: { tabId, frameIds: [0] }, world: "MAIN", func: collectWorkLogForm, args: [modeCode, iljino]
@@ -695,7 +752,8 @@ async function handleMessage(message, sender = null) {
       // 9: 디버거 없이 업무일지 열기(webNavigation·scripting), 저장 대기·진행 표시.
       // 10: 상세창을 팝업 차단과 무관하게 직접 열기(양식 전송).
       // 11: 업무일지 상세창 맨 앞으로(worklog.focus), 새 상세창 화면 가운데.
-      return { version: 11 };
+      // 12: 업무일지 목록이 로그인 화면으로 넘어가면 login_required 응답, 재시도 시 같은 탭 재사용(worklog.open tabId).
+      return { version: 12 };
     case "session.status":
       return getSessionStatus();
     case "session.attach":

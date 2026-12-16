@@ -5,7 +5,7 @@
 ; 조회도우미와 같은 폴더(%LOCALAPPDATA%\Humetro\DocsAuto\edge-extension)를 써서
 ; 같은 확장 ID와 Native Host를 공유한다. 설치 UI는 EdgeInstaller.ahk(조회도우미 install.ahk)를 쓴다.
 ; ==============================================================================
-global EDGE_EXTENSION_BUNDLED_VERSION := "0.6.2"
+global EDGE_EXTENSION_BUNDLED_VERSION := "0.6.3"
 global EdgeExtensionSetupAsked := false
 
 ; EdgeInstaller.ahk가 설치 후 확장이 최신인지 확인할 때 호출한다.

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "문서조회 도우미",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "Edge 로그인 세션을 공유하는 XPlatform·공람·문서함·사내메일 조회기",
   "icons": {
     "16": "icons/icon16.png",

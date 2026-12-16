@@ -194,6 +194,10 @@ class WebAutoLogin {
             user["arbpl"] := arbpl
         }
 
+        ; 시작 전에 세션 상태를 먼저 확인해 Edge에 맞춘다(Edge 포털 세션이 끊겨 있으면 앱 세션을
+        ; 확인·재획득한 뒤 포털·SSO 쿠키까지 함께). 이후 일지번호 조회도 확인된 세션을 쓴다.
+        this._SyncEdgeWorkLogSession()
+
         iljino := ""
         if (!skipPopup && mode == "mod") {
             headless := HeadlessAutomation(true, LogDebug)
@@ -206,9 +210,6 @@ class WebAutoLogin {
                 return false
             }
         }
-
-        ; 앱 세션을 Edge에도 맞춘다(Edge 포털 세션이 끊겨 있으면 포털·SSO 쿠키까지 함께).
-        this._SyncEdgeWorkLogSession()
 
         ; 업무일지 목록의 부서 조회(BOOKSCH) 응답을 사용자 분소 정보로 대체한다.
         sabun := user.Has("id") ? user["id"] : ""
@@ -282,8 +283,8 @@ class WebAutoLogin {
     ;       EP 로그온 티켓(MYSAPSSO2)이 만료되면 EP는 통합로그인(btcep)으로 보내 자동 재인증하는데,
     ;       Edge의 포털 세션이 끊겨 있으면(공람도우미 로그아웃·만료·앱 직접 로그인 등) 그 화면에서 멈춥니다.
     ;       예전 CDP 방식은 새 프로필에 앱 세션 전체를 넣었으므로 이 문제가 없었습니다.
-    ;       Edge 포털 세션이 살아 있으면 EP 쿠키만, 끊겨 있으면 전체를 반영합니다.
-    ;       (살아 있는 Edge 포털 세션을 앱 세션으로 덮어쓰지 않기 위함)
+    ;       Edge 포털 세션이 살아 있으면 EP 쿠키만, 끊겨 있으면 앱 세션이 살아 있는지 먼저 확인(끊겼으면
+    ;       재획득)한 뒤 전체를 반영합니다. (살아 있는 Edge 포털 세션을 앱 세션으로 덮어쓰지 않기 위함)
     ; ==============================================================================
     static _SyncEdgeWorkLogSession() {
         static epFilter := "i)^(ep\.)?humetro\.busan\.kr$"
@@ -293,6 +294,14 @@ class WebAutoLogin {
             try full := !EdgeBridge.Status()["portal"]
             catch as statusErr
                 LogDebug("[일지준비] Edge 포털 세션 확인 실패(EP 쿠키만 반영): " statusErr.Message)
+            if full {
+                ; 앱 세션도 끊겼을 수 있다(공람도우미 로그아웃은 Edge와 공유하던 앱 포털 세션까지 끊는다).
+                ; 넣기 전에 앱 포털 세션을 확인한다. 만료 응답이면 SessionManager.Request가 통합 세션을
+                ; 재획득한 뒤 다시 요청하므로, 이후에는 살아 있는 쿠키가 반영된다.
+                try SessionManager.Request("GET", SessionAuthenticator.BasePortal "/portal/")
+                catch as checkErr
+                    LogDebug("[일지준비] 앱 포털 세션 확인·재획득 실패(계속 진행): " checkErr.Message)
+            }
             count := EdgeBridge.ImportCookies(SessionManager.Session, full ? allFilter : epFilter)
             LogDebug("[일지준비] Edge 세션 쿠키 동기화 | scope=" (full ? "전체" : "EP") " | count=" count)
         } catch as syncErr {

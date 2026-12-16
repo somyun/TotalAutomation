@@ -224,33 +224,13 @@ class WebAutoLogin {
 
         try {
             result := EdgeBridge.OpenWorkLog(params)
-            state := result is Map ? String(result.Get("state", "")) : ""
-            ; 목록 대신 통합로그인 화면으로 넘어간 경우(Edge의 EP·포털 세션 만료):
-            ; 1) 앱 세션을 확인(만료 시 자동 재획득)해 Edge에 다시 맞추고 같은 탭에서 재시도,
-            ; 2) 그래도 안 되면 통합 세션을 새로 받아 한 번 더 재시도한다.
-            for forceReacquire in [false, true] {
-                if (state != "login_required")
-                    break
-                LogDebug("[일지준비] Edge 업무일지 목록이 로그인 화면으로 이동 | 세션 재동기화 후 재시도"
-                    . " | reacquire=" forceReacquire " | elapsed=" (A_TickCount - launchTick) "ms")
-                if !this._RepairEdgeWorkLogSession(forceReacquire)
-                    continue
-                params["tabId"] := result.Get("tabId", 0)
-                result := EdgeBridge.OpenWorkLog(params)
-                state := result is Map ? String(result.Get("state", "")) : ""
-            }
         } catch as e {
             LogDebug("[오류] Edge 확장 업무일지 열기 실패 | elapsed=" (A_TickCount - launchTick) "ms | " e.Message)
             MsgBox("Edge에서 업무일지를 열지 못했습니다.`n" e.Message
                 . "`n`n문서조회 도우미 확장 프로그램이 설치되어 있는지 확인해 주세요.", "오류", "Iconx")
             return false
         }
-        if (state = "login_required") {
-            LogDebug("[오류] 세션 재동기화 후에도 업무일지 목록이 로그인 화면으로 이동 | elapsed=" (A_TickCount - launchTick) "ms")
-            MsgBox("업무일지 목록을 여는 중 통합로그인 화면으로 이동했습니다.`n"
-                . "로그인 세션을 다시 맞추지 못했습니다. Edge에서 통합포털에 로그인한 뒤 다시 시도해 주세요.", "오류", "Iconx")
-            return false
-        }
+        state := result is Map ? String(result.Get("state", "")) : ""
         fulfilled := result is Map && result.Get("fulfilled", 0) ? true : false
         LogDebug("[일지준비] 확장 업무일지 열기 응답 | state=" state " | fulfilled=" fulfilled " | elapsed=" (A_TickCount - launchTick) "ms")
 
@@ -297,57 +277,26 @@ class WebAutoLogin {
     }
 
     ; ==============================================================================
-    ; [내부] _SyncEdgeWorkLogSession / _RepairEdgeWorkLogSession
+    ; [내부] _SyncEdgeWorkLogSession
     ; 설명: 업무일지 목록(EP)을 Edge에서 열기 전에 앱의 통합 세션을 Edge 쿠키에 맞춥니다.
     ;       EP 로그온 티켓(MYSAPSSO2)이 만료되면 EP는 통합로그인(btcep)으로 보내 자동 재인증하는데,
     ;       Edge의 포털 세션이 끊겨 있으면(공람도우미 로그아웃·만료·앱 직접 로그인 등) 그 화면에서 멈춥니다.
     ;       예전 CDP 방식은 새 프로필에 앱 세션 전체를 넣었으므로 이 문제가 없었습니다.
-    ;       full=false: Edge 포털 세션이 살아 있으면 EP 쿠키만, 끊겨 있으면 전체를 반영합니다.
+    ;       Edge 포털 세션이 살아 있으면 EP 쿠키만, 끊겨 있으면 전체를 반영합니다.
     ;       (살아 있는 Edge 포털 세션을 앱 세션으로 덮어쓰지 않기 위함)
     ; ==============================================================================
-    static _SyncEdgeWorkLogSession(full := false) {
+    static _SyncEdgeWorkLogSession() {
         static epFilter := "i)^(ep\.)?humetro\.busan\.kr$"
         static allFilter := "i)(^|\.)humetro\.busan\.kr$"
         try {
-            if !full {
-                edgePortal := true
-                try edgePortal := EdgeBridge.Status()["portal"]
-                catch as statusErr
-                    LogDebug("[일지준비] Edge 포털 세션 확인 실패(EP 쿠키만 반영): " statusErr.Message)
-                full := !edgePortal
-            }
+            full := false
+            try full := !EdgeBridge.Status()["portal"]
+            catch as statusErr
+                LogDebug("[일지준비] Edge 포털 세션 확인 실패(EP 쿠키만 반영): " statusErr.Message)
             count := EdgeBridge.ImportCookies(SessionManager.Session, full ? allFilter : epFilter)
             LogDebug("[일지준비] Edge 세션 쿠키 동기화 | scope=" (full ? "전체" : "EP") " | count=" count)
-            return true
         } catch as syncErr {
             LogDebug("[일지준비] Edge 세션 쿠키 동기화 실패(계속 진행): " syncErr.Message)
-            return false
-        }
-    }
-
-    ; 로그인 화면으로 넘어간 뒤의 복구: 앱 세션을 확인(또는 새로 받아) Edge에 전체 반영한다. 성공 시 true.
-    static _RepairEdgeWorkLogSession(forceReacquire) {
-        progressLabel := WorkLogProgress.gui ? WorkLogProgress.label : ""
-        if (progressLabel != "")
-            WorkLogProgress.Show("업무일지 로그인 세션 다시 맞추는 중")
-        try {
-            if forceReacquire {
-                if !SessionManager._ReacquireAndWait(&acquireError) {
-                    LogDebug("[일지준비] 통합 세션 재획득 실패: " acquireError)
-                    return false
-                }
-            } else {
-                ; 만료 응답이면 SessionManager.Request가 통합 세션을 재획득한 뒤 다시 요청한다.
-                SessionManager.Request("GET", SessionAuthenticator.BasePortal "/portal/")
-                SessionManager.Request("GET", "http://ep.humetro.busan.kr/irj/portal")
-            }
-            return this._SyncEdgeWorkLogSession(true)
-        } catch as repairErr {
-            LogDebug("[일지준비] 업무일지 세션 복구 실패 | reacquire=" forceReacquire " | " repairErr.Message)
-            return false
-        } finally {
-            if (progressLabel != "" && WorkLogProgress.gui)
-                WorkLogProgress.Show(progressLabel)
         }
     }
 
